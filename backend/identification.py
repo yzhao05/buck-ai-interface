@@ -286,19 +286,24 @@ def identify(dataset: Dataset, mapping: Mapping, options: FitOptions, *, progres
             raise PWMQualityError(reconstruction)
     stage("initialization")
     negative_tolerance = max(0.02 * np.ptp(train[:, 1]), 1e-5)
-    if options.method in ("weighted_integral", "pann"):
+    if not full and options.method in ("weighted_integral", "pann"):
         from .pann_adapter import measurement_noise_std
         negative_tolerance = max(negative_tolerance, 5 * measurement_noise_std(train)[0])
     if not full and (np.min(train[:, 1]) < -negative_tolerance or np.mean(train[:, 1]) < 0):
         raise ValueError("检测到明显负电流：当前模型是非同步 Buck，请检查信号方向或使用适配模型。")
-    if options.method == "pann" and np.any(train[:, 1] < 0):
+    if not full and options.method == "pann" and np.any(train[:, 1] < 0):
         notes.append("保留训练测量中的负向噪声；窗口初值联合估计时约束非负，训练目标不截断。局部噪声估计不能证明信号方向正确。")
     if full:
         from .full_stage import PARTS, fit, predict
         train_history = None if history is None else tuple(v[history[0] <= train[-1, 0]] for v in history)
-        parts, diagnostics = fit(train, options, train_history)
+        if options.method == "pann":
+            from .pann_full_stage import fit as fit_pann
+            stage("pann_training")
+            parts, diagnostics = fit_pann(train, options, train_history)
+        else:
+            parts, diagnostics = fit(train, options, train_history)
         parameters = dict(zip((part[0] for part in PARTS), map(float, parts)))
-        parameters.update(dict.fromkeys(diagnostics["unobservable_parameters"]))
+        parameters.update(dict.fromkeys(diagnostics.get("unobservable_parameters", [])))
         parameters["R_ohm"] = options.resistance_ohm
         weak = diagnostics.get("weak_parameters", [])
         if weak:
@@ -311,7 +316,7 @@ def identify(dataset: Dataset, mapping: Mapping, options: FitOptions, *, progres
         diagnostics["method"] = "抗噪加权积分辨识（端点零权重，2/5/10周期窗口，无PANN微调）"
         initial_state = np.maximum(a[0, 1:3], 0).tolist()
         notes.append("直接采用加权积分参数，不进行 PANN 微调。连续验证从首个测量状态的非负投影出发，后段不重置；波形误差仍可能受初始测量噪声影响。")
-    if options.method == "pann":
+    if options.method == "pann" and not full:
         stage("pann_training")
         from .pann_adapter import refine
         params, training = refine(train, params, options)

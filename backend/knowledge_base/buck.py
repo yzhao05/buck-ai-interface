@@ -5,6 +5,7 @@ The numerical identification implementation is unchanged by this corpus.
 """
 
 SOURCES = {
+    "full-stage-pann": {"title": "完整非理想 PANN 的实测门极回放与 L/C 优化", "path": "backend/pann_full_stage.py", "url": None},
     "full-stage-fit": {"title": "七参数开关电路拟合与可辨识性检查", "path": "backend/full_stage.py", "url": None},
     "local-plecs": {"title": "本地 PLECS 模型连接与参数证据", "path": "backend/knowledge_base/model_evidence.json", "url": None},
     "local-fitter": {"title": "本项目积分辨识与连续前向验证实现", "path": "backend/identification.py", "url": None},
@@ -147,10 +148,11 @@ vo 经 L2（电容串联电感 ESL）、R7（电容串联电阻 rC）和 C1（�
 续流：L diL/dt=-vo-Vf-(rL+rD)iL。
 CCM 小纹波稳态：Vo≈d Vin-(1-d)Vf-Io[rL+d Ron+(1-d)rD]。
 理想与非理想参数不可混同：Rload≠rL≠rC。""",
-      """T1 是 MOS 开关，Ron 表示其导通电阻，D2 模拟体二极管，D1 提供续流路径。开关 S1 受阶跃信号控制，将附加负载 varR 并入输出端。输出取样电流参与端口 KCL。取样节点经并联 RC 接入反相端，运放输出经串联 RC 反馈到反相端，同相端接基准。运放输出经增益、限幅后与锯齿载波比较。自动模式以预测端电压闭环驱动，也可选择从上电时刻回放实测门极。
+      """T1 是 MOS 开关，Ron 表示其导通电阻，D2 模拟体二极管，D1 提供续流路径。开关 S1 受阶跃信号控制，将附加负载 varR 并入输出端。输出取样电流参与端口 KCL。取样节点经并联 RC 接入反相端，运放输出经串联 RC 反馈到反相端，同相端接基准。运放输出经增益、限幅后与锯齿载波比较。CircuitFit 的自动模式以预测端电压闭环驱动，也可显式选择实测门极；完整非理想 PANN 的自动模式从上电时刻回放实测门极。
 绕组与 ESL 电流、绕组跨端电压、输出及补偿电容电压均取模型中各自的上电状态。绕组电容的参考方向为 SW 到输出端。内部固定时钟独立于 CSV 采样间隔，截取中段时先传播上电历史，留出段连续运行。尚未辨识的空白项标为待辨识；负载切换时刻以当前实验记录为准。
+完整非理想 PANN 使用实测 T1 门极，仅训练 log(L)、log(C)，其余五项与负载按输入固定。训练段加权积分给出起点，每次预测从模型上电初态回放，以功率级求解器的固定内部步长求解上述开关电路。Adam 使用中心差分波形灵敏度更新参数，以训练段电流和端电压的归一化时间加权平方误差选轮次。留出段沿同一状态轨迹连续预测，仅用于评分。
 简化模式的积分与 PANN 方程见 buck-parasitics-integral 和 buck-parasitics-pann。有反馈取电时需联立输出端 KCL。Vf、rD 用于考虑二极管压降的解析扩展，七参数拟合采用理想二极管钳位。""",
-      ["full-stage-fit", "local-plecs", "ti-buck"]),
+      ["full-stage-fit", "full-stage-pann", "local-plecs", "ti-buck"]),
 entry("buck-loss-thermal", "损耗、温升与寿命边界 / Loss and thermal estimates",
       "损耗 效率 温升 热 mosfet 栅极 铜损 铁损 loss thermal efficiency lifetime",
       "硬件扩展知识，需要真实器件和热边界；不是原理想 PLECS 仿真的已有输出。",

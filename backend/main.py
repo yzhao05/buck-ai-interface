@@ -620,6 +620,8 @@ async def run_chat(body, *, owner, host, origin):
                 current = await invoke('get_identification_result')
                 if not current or current.get('error'):
                     return {'status':'unavailable','error':'当前结果无效，未运行对照。'}
+                if current.get('options', {}).get('mode') == 'FULL_STAGE':
+                    return {'status':'unavailable','error':'完整功率级使用模型上电初态，两状态窗口初值交换不适用。'}
                 source, source_id = current, body.result_id
                 with lock:
                     if current.get('method') != 'pann':

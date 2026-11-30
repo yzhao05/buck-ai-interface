@@ -82,6 +82,10 @@ function validConfigurationChanges(c){
 }
 function applyConfigurationChanges(c,{resetConfirmation=false}={}){
   const labels=[];
+  if (c.mode && c.mode!==$('fit-mode').value && !c.method) {
+    if (c.mode==='FULL_STAGE') $('fit-method').value='circuit_fit';
+    else if ($('fit-method').value==='circuit_fit') $('fit-method').value='weighted_integral';
+  }
   const circuitChanged=['vin','frequency_hz','resistance_ohm'].some(k=>k in c&&Number($(configurationFields[k][0]).value)!==c[k]*configurationFields[k][1])
     || (c.controller&&Object.entries(c.controller).some(([k,v])=>BuckCircuit.read()[k]!==v));
   if(resetConfirmation || circuitChanged || ['include_parasitics','inductor_resistance_ohm','capacitor_esr_ohm'].some(k=>k in c))$('controller-confirmed').value='no';

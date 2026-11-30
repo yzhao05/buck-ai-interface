@@ -323,8 +323,8 @@ def build_pdf(request: ReportRequest) -> bytes:
         section("PANN 配置", "PANN settings")
         window = r.options.pann_window_cycles
         table([(t("请求训练轮数", "Requested epochs"), str(r.options.epochs) if r.options.epochs is not None else "-"),
-               (t("窗口周期数", "Window cycles"), t("自动选择", "Automatic") if window == 0 else str(window) if window is not None else "-"),
-               (t("初始状态", "Initial state"), {"joint": t("联合优化", "Joint optimization"), "measured": t("测量值", "Measured")}.get(r.options.pann_initial_state, "-"))])
+               (t("窗口周期数", "Window cycles"), t("连续轨迹", "Continuous trajectory") if r.options.mode == "FULL_STAGE" else t("自动选择", "Automatic") if window == 0 else str(window) if window is not None else "-"),
+               (t("初始状态", "Initial state"), t("模型上电初态", "Model power-up state") if r.options.mode == "FULL_STAGE" else {"joint": t("联合优化", "Joint optimization"), "measured": t("测量值", "Measured")}.get(r.options.pann_initial_state, "-"))])
     section("06  分项判断", "06  Separate assessments")
     waveform = all(v is not None and v <= 5 for v in (r.metrics.current_nrmse_pct, r.metrics.voltage_nrmse_pct))
     training = r.assessment.training if r.assessment else TrainingAssessment(status="insufficient_history" if r.method == "pann" else "not_applicable")

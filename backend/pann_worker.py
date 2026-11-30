@@ -10,7 +10,11 @@ from .pann_adapter import refine
 
 def main():
     data = json.load(sys.stdin)
-    parameters, diagnostics = refine(np.asarray(data["train"]), np.asarray(data["initial"]), SimpleNamespace(**data["options"]))
+    if "full_stage" in data:
+        from .pann_full_stage import train_model
+        parameters, diagnostics = train_model(**data["full_stage"])
+    else:
+        parameters, diagnostics = refine(np.asarray(data["train"]), np.asarray(data["initial"]), SimpleNamespace(**data["options"]))
     print(json.dumps({"parameters": parameters.tolist(), "diagnostics": diagnostics}, ensure_ascii=True))
 
 

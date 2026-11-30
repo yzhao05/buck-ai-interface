@@ -84,10 +84,17 @@ class FitOptions(StrictModel):
     @model_validator(mode="after")
     def require_parasitics(self):
         if self.mode == "FULL_STAGE":
+            if "method" in self.model_fields_set and self.method == "pann":
+                fixed = (self.inductor_resistance_ohm, self.capacitor_esr_ohm, self.winding_capacitance_f,
+                         self.capacitor_esl_h, self.switch_resistance_ohm)
+                if self.pwm_source != "measured" or None in fixed or self.inductance_h is not None or self.capacitance_f is not None:
+                    raise ValueError("非理想 PANN 需要实测 PWM、L/C 留空、其余五项已填写。")
+                self.include_parasitics = True
+                return self
+            if "method" in self.model_fields_set and self.method != "circuit_fit":
+                raise ValueError("七参数模式支持 circuit_fit 或实测 PWM 的 L/C PANN。")
             if "pwm_source" not in self.model_fields_set:
                 self.pwm_source = "controller"
-            if "method" in self.model_fields_set and self.method != "circuit_fit":
-                raise ValueError("七参数模式仅支持开关电路波形拟合（circuit_fit）。")
             self.method = "circuit_fit"
             self.include_parasitics = True
             return self
@@ -107,6 +114,9 @@ class FitOptionsDraft(FitOptions):
     @model_validator(mode="after")
     def require_parasitics(self):
         if self.mode == "FULL_STAGE":
+            if self.method == "pann" and "method" in self.model_fields_set:
+                self.include_parasitics = True
+                return self
             return super().require_parasitics()
         if self.mode == "LC_RL_RC":
             self.include_parasitics = True

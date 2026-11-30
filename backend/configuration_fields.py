@@ -32,17 +32,18 @@ def validate_structure(request, proposal, changes):
     if 'controller' in patch:
         patch['controller'] = ControllerParameters.model_validate({**(current['controller'] or ControllerParameters().model_dump()), **patch['controller']}).model_dump()
     mode = patch.get('mode', current['mode'])
-    if patch.get('pwm_source', request.ui_context.pwm_source_setting) == 'auto':
-        mapping = {**(request.ui_context.mapping.model_dump() if request.ui_context.mapping else {}), **extras['mapping']}
-        patch['pwm_source'] = 'controller' if mode == 'FULL_STAGE' or (mapping and not mapping.get('pwm')) else 'measured'
     if mode == 'FULL_STAGE':
-        if changes.get('method', 'circuit_fit') != 'circuit_fit':
-            raise ValueError('七参数模式仅支持开关电路波形拟合。')
-        patch['method'] = 'circuit_fit'
-    elif current['mode'] == 'FULL_STAGE' and 'method' not in patch:
+        patch.setdefault('method', current['method'] if current['mode'] == 'FULL_STAGE' else 'circuit_fit')
+    elif current['mode'] == 'FULL_STAGE' and current['method'] == 'circuit_fit' and 'method' not in patch:
         patch['method'] = 'weighted_integral'  # Matches the form when leaving the seven-parameter mode.
     if mode != 'FULL_STAGE' and patch.get('method') == 'circuit_fit':
         raise ValueError('开关电路波形拟合只适用于七参数模式。')
+    if patch.get('pwm_source', request.ui_context.pwm_source_setting) == 'auto':
+        if mode == 'FULL_STAGE':
+            patch['pwm_source'] = 'measured' if patch['method'] == 'pann' else 'controller'
+        else:
+            mapping = {**(request.ui_context.mapping.model_dump() if request.ui_context.mapping else {}), **extras['mapping']}
+            patch['pwm_source'] = 'controller' if mapping and not mapping.get('pwm') else 'measured'
     model = FitOptions if (getattr(proposal, 'start_after_apply', False) or getattr(proposal, 'execute', False)) else FitOptionsDraft
     merged = model.model_validate({**current, **patch})
     if 'train_fraction' in changes and abs(changes['train_fraction'] * 20 - round(changes['train_fraction'] * 20)) > 1e-8:
@@ -61,7 +62,7 @@ FIELD_PROMPT = """
 changes 可设置 vin(V)、frequency_hz(Hz)、train_fraction(0.50–0.85，每档0.05)、pwm_source(auto/measured/controller)、
 FULL_STAGE 为七参数开关电路拟合，支持模型闭环或实测 PWM 回放，固定负载 R。inductance_h、winding_capacitance_f、capacitance_f、capacitor_esl_h、switch_resistance_ohm、inductor_resistance_ohm、capacitor_esr_ohm 使用 SI 单位，null 表示估计、正数固定、零忽略。
 include_parasitics(bool)、inductor_resistance_ohm(Ω)、capacitor_esr_ohm(Ω)。LC/LCR开启寄生电阻必须由用户提供两项非负数值，可显式为0；不得猜测。LC_RL_RC自动计入寄生电阻，固定负载R，每项正数固定，前端 null 估计，0 忽略；不能从真值或历史结果自动填入未知电阻。
-pann_initial_state(joint/measured)、pann_window_cycles(0自动/1/2/3)、controller_confirmed。
+FULL_STAGE 的 pann 方法回放实测门极，仅 L、C 留空，其他五项和负载固定；从模型上电初态连续训练，仅 epochs 生效。简化 PANN 设置包括 pann_initial_state(joint/measured)、pann_window_cycles(0自动/1/2/3)。
 controller 是局部补丁，仅写指定元件：R1_ohm/R2_ohm/R3_ohm/R4_ohm(Ω)、C2_F/C3_F(F)、opamp_gain、reference_V、pwm_gain、
 duty_min/duty_max(0–1)、carrier_phase_at_t0(0–1)、initial_c2_V/initial_c3_V。kΩ×1000,nF×1e-9,kHz×1000,百分比÷100。
 未指定字段省略，包含嵌套 controller；start_s/end_s=null 仅表示用户明确要求清空时间边界。

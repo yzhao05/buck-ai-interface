@@ -161,10 +161,13 @@ async function api(path, {method = "GET", body, timeout = (method === "POST" && 
     throw error;
   } finally { clearTimeout(timer); }
 }
+function resolvePwmSource(selected, mode, method, mapping) {
+  if (selected !== "auto") return selected;
+  if (mode === "FULL_STAGE") return method === "pann" ? "measured" : "controller";
+  return mapping && !mapping.pwm ? "controller" : "measured";
+}
 function pwmSource() {
-  if ($("fit-mode").value==="FULL_STAGE" && $("pwm-source").value==="auto") return "controller";
-  const selected = $("pwm-source").value;
-  return selected === "auto" ? (state.mapping && !state.mapping.pwm ? "controller" : "measured") : selected;
+  return resolvePwmSource($("pwm-source").value, $("fit-mode").value, $("fit-method").value, state.mapping);
 }
 function prepareControllerDefaults() {
   if ($("fit-mode").value === "FULL_STAGE" || pwmSource() !== "controller") return;
@@ -176,14 +179,20 @@ function prepareControllerDefaults() {
 }
 function controls() {
   const full = $("fit-mode").value === "FULL_STAGE";
-  ui($("pwm-source").querySelector('[value="auto"]'), full ? "自动：使用 PLECS 模型闭环" : "自动：有 PWM 列则使用，否则重建");
   ui($("pwm-source").querySelector('[value="controller"]'), full ? "模型闭环 · RC 补偿与 PWM" : "三列 CSV · 已知控制器重建");
   const jointParasitics = full || $("fit-mode").value === "LC_RL_RC";
   $("full-stage-inputs").hidden=!full;
   const method=$("fit-method");
   method.querySelector('[value="circuit_fit"]').disabled=!full;
-  if(full) method.value="circuit_fit";
-  else if(method.value==="circuit_fit") method.value="weighted_integral";
+  method.querySelector('[value="weighted_integral"]').disabled=full;
+  if(full && method.value==="weighted_integral") method.value="circuit_fit";
+  if(!full && method.value==="circuit_fit") method.value="weighted_integral";
+  const fullPann = full && method.value==="pann";
+  const pannOption=method.querySelector('[value="pann"]');
+  ui(pannOption, pannOption.disabled ? "PANN · 需后端 PyTorch" : full ? "PANN · 完整非理想模型，仅辨识 L、C" : "PANN · 物理网络微调");
+  ui($("pwm-source").querySelector('[value="auto"]'), fullPann ? "自动：回放实测门极 PWM" : full ? "自动：使用 PLECS 模型闭环" : "自动：有 PWM 列则使用，否则重建");
+  const fullPannReady = fullPann && pwmSource()==="measured" && state.mapping?.pwm && BuckCircuit.parts.every(([, , id]) =>
+    id==="stage-l" || id==="stage-c" ? $(id).value==="" && !$(id).validity.badInput : validNumericInput($(id)));
   if(jointParasitics && $("include-parasitics").value!=="true") {
     $("include-parasitics").value="true";
     $("controller-confirmed").value="no";
@@ -221,6 +230,7 @@ function controls() {
   document.querySelectorAll(".history-item").forEach(button => button.disabled = waiting);
   $("leave-identification").disabled = waiting;
   $("pann-settings").hidden = $("fit-method").value !== "pann";
+  for (const id of ["pann-state","pann-cycles"]) $(id).closest("label").hidden=fullPann;
   const reconstructed = pwmSource() === "controller";
   $("controller-settings").hidden = !reconstructed || full;
   $("fit-mode").querySelector('[value="LCR"]').disabled = reconstructed;
@@ -244,7 +254,10 @@ function controls() {
   for (const id of ["include-parasitics","inductor-resistance","capacitor-esr","map-time","map-current","map-voltage","map-pwm","time-unit","current-unit","voltage-unit","vin","frequency","fit-mode","fixed-r","fit-method","pann-state","pann-cycles","pann-epochs","start-ms","end-ms","train-fraction","pwm-source","controller-confirmed"]) $(id).disabled = waiting;
   for(const [, , id] of BuckCircuit.parts) $(id).disabled=waiting;
   if(full) {
-    $("fit-method").disabled=true;
+    if(fullPann) {
+      ui($("parasitic-hint"),"完整非理想 PANN：选择并映射实测 PWM，L、C 留空，其余五项和负载固定。");
+      if(!fullPannReady) $("identify").disabled=true;
+    }
     if(pwmSource()==="measured" && !state.mapping?.pwm) $("identify").disabled=true;
   }
   renderIdentificationPlan();
@@ -285,7 +298,6 @@ async function connect() {
     setChatModels(health);
     const pannOption = $("fit-method").querySelector('[value="pann"]');
     pannOption.disabled = !health.pann_available;
-    ui(pannOption, health.pann_available ? "PANN · 物理网络微调" : "PANN · 需后端 PyTorch");
     if (!health.pann_available && $("fit-method").value === "pann") {
       $("fit-method").value = "weighted_integral";
     }
@@ -308,6 +320,10 @@ function mappingFromForm() {
     pwm:$("map-pwm").value || null, time_unit:$("time-unit").value, current_unit:$("current-unit").value, voltage_unit:$("voltage-unit").value};
 }
 function readyStatus() {
+  if ($("fit-mode").value==="FULL_STAGE" && $("fit-method").value==="pann" && (pwmSource()!=="measured" || !state.mapping?.pwm)) {
+    ui($("job-status"), "完整非理想 PANN 需要映射实际门极 PWM。");
+    return;
+  }
   ui($("job-status"), $("fit-mode").value==="FULL_STAGE" && pwmSource()==="controller" ? "数据就绪 · 可开始辨识" : pwmSource() === "controller"
     ? ($("controller-confirmed").value === "yes" ? "三列数据就绪 · 固定 R 辨识 L/C" : "请确认已知控制电路配置后开始辨识")
     : state.mapping?.pwm ? "数据就绪 · 可开始辨识" : "无 PWM 列：请在基本信息选择已知控制器重建并确认配置，或补充实际 PWM。");
@@ -839,6 +855,7 @@ function selectedDiagnosticReference(){
   return diagnosticReference?.owner===sessionId && diagnosticReference.resultId===state.resultId && diagnosticReference.base===base ? diagnosticReference : null;
 }
 function refreshDiagnosticReference(){
+  $("choose-diagnostic-reference").closest("details").hidden=state.result?.options?.mode==="FULL_STAGE";
   const ref=selectedDiagnosticReference();
   $("diagnostic-reference-file").disabled=!state.result;
   $("choose-diagnostic-reference").disabled=!state.result;
@@ -1005,7 +1022,7 @@ async function applyIdentificationAction(action, context) {
   const staged=await prepareConfigurationExtras(action,context);
   const selectedSource=changes.pwm_source||$('pwm-source').value;
   const targetMapping=staged.mapping||state.mapping;
-  const targetSource=selectedSource==='auto'?((changes.mode||$('fit-mode').value)==='FULL_STAGE'||(targetMapping&&!targetMapping.pwm)?'controller':'measured'):selectedSource;
+  const targetSource=resolvePwmSource(selectedSource,changes.mode||$('fit-mode').value,changes.method||$('fit-method').value,targetMapping);
   const loadOnly=staged.dataset && !Object.keys(changes).length && !action.start_after_apply;
   if(!loadOnly && targetSource==='controller'&&(changes.mode||$('fit-mode').value)==='LCR')return tr('重建 PWM 需要固定负载 R，可选择 LC 或 LC_RL_RC 模式，本次未修改设置。');
   // Mark before applying; replaying stored replies/retrying the same response cannot run twice.
@@ -1114,7 +1131,7 @@ async function sendMessage(value, {analysisRequest=false}={}) {
         : state.mapping ? state.dataset?.dataset_id : null,mapping:analysisMapping,
       saved_result:savedResult || undefined,
       options:fitOptions,result_id:fitOptions ? state.resultId : null,
-      enable_diagnostic_controls:analyzeResult,
+      enable_diagnostic_controls:analyzeResult && state.result?.options?.mode!=="FULL_STAGE",
       diagnostic_reference:analyzeResult && selectedDiagnosticReference() && $("diagnostic-reference-confirm").checked ? {dataset_id:diagnosticReference.dataset_id,result_id:state.resultId,confirmed_same_experiment:true} : undefined,
       ground_truth:comparison ? {result_id:state.resultId,...comparison.ground_truth} : undefined,
       conversation_messages:corpus,
@@ -1356,9 +1373,10 @@ function reportFilename(result, date = new Date()) {
     : result.diagnostics?.pwm_reconstruction?.status === "complete" || opts.pwm_source === "controller" ? "rebuilt"
     : opts.pwm_source === "measured" || result.diagnostics?.drive_source === "measured PWM" ? "measured" : "pwmNA";
   const method = {circuit_fit:"CircuitFit",pann:"PANN",weighted_integral:"WIntegral",integral:"Integral"}[result.method || opts.method] || "methodNA";
-  const window = method !== "PANN" ? "NA" : opts.pann_window_cycles === 0 ? "auto"
+  const window = method !== "PANN" ? "NA" : opts.mode === "FULL_STAGE" ? "powerup" : opts.pann_window_cycles === 0 ? "auto"
     : [1,2,3].includes(opts.pann_window_cycles) ? `${opts.pann_window_cycles}cycle` : "windowNA";
-  return `${day}_${condition}_${noise}_${seed === undefined ? "seedNA" : "s"+Number(seed)}_${drive}_${method}_${window}.json`;
+  const epochs = window==="powerup" && Number.isInteger(opts.epochs) ? `_${opts.epochs}epochs` : "";
+  return `${day}_${condition}_${noise}_${seed === undefined ? "seedNA" : "s"+Number(seed)}_${drive}_${method}_${window}${epochs}.json`;
 }
 function downloadReport() {
   void exportReports();
@@ -1380,6 +1398,7 @@ $("dropzone").ondrop = event => {event.preventDefault();$("dropzone").classList.
 $("apply-mapping").onclick = async()=>{state.busy=true;controls();try{await applyMapping();notice("列映射已应用。",true);}catch(e){notice(e.message);}finally{state.busy=false;persistConversation();controls();}};
 for(const id of ["map-time","map-current","map-voltage","map-pwm","time-unit","current-unit","voltage-unit"]) $(id).onchange=()=>{state.mapping=null;invalidateResult();ui($("job-status"), "映射已更改，请点击应用并检查数据");controls();};
 for(const id of ["vin","frequency","fit-mode","fixed-r","fit-method","pann-state","pann-cycles","pann-epochs","start-ms","end-ms","train-fraction"]) $(id).oninput=()=>{
+  if(id==="fit-mode" && $("fit-mode").value==="FULL_STAGE") $("fit-method").value="circuit_fit";
   if(["vin","frequency","fixed-r"].includes(id) && pwmSource()==="controller") $("controller-confirmed").value="no";
   $("fixed-r-label").hidden=$("fit-mode").value==="LCR";ui($("train-label"), $("train-fraction").value+"%");controls();
   if(state.mapping)readyStatus();
@@ -1387,7 +1406,7 @@ for(const id of ["vin","frequency","fit-mode","fixed-r","fit-method","pann-state
 };
 for(const id of ["include-parasitics",...BuckCircuit.parts.map(p=>p[2])]) $(id).addEventListener("input",()=>{
   if(id==="include-parasitics") {
-    if($(id).value==="true") $("fit-mode").value="FULL_STAGE";
+    if($(id).value==="true") { $("fit-mode").value="FULL_STAGE"; $("fit-method").value="circuit_fit"; }
     else if(["FULL_STAGE","LC_RL_RC"].includes($("fit-mode").value)) $("fit-mode").value="LC";
   }
   $("controller-confirmed").value="no";controls();BuckCircuit.render(true);persistConversation();

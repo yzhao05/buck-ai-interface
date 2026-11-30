@@ -19,8 +19,19 @@ def test_seven_parameter_method_matches_ui_and_rejects_conflicting_requests():
         selected = merge(mode='FULL_STAGE')
         assert (selected.method, selected.pwm_source) == ('circuit_fit', 'measured')
         assert merge(mode='FULL_STAGE', pwm_source='controller').pwm_source == 'controller'
-        with pytest.raises(ValueError, match='七参数'):
-            merge(mode='FULL_STAGE', method='pann')
+        assert merge(mode='FULL_STAGE', pwm_source='auto').pwm_source == 'controller'
+        measured = merge(mode='FULL_STAGE', method='pann', pwm_source='auto',
+                         inductor_resistance_ohm=.4, winding_capacitance_f=30e-12,
+                         capacitor_esr_ohm=.3, capacitor_esl_h=15e-9, switch_resistance_ohm=.04)
+        assert measured.pwm_source == 'measured'
+        if execute:
+            with pytest.raises(ValueError, match='五项'):
+                merge(mode='FULL_STAGE', method='pann')
+        else:
+            assert merge(mode='FULL_STAGE', method='pann').method == 'pann'
+        assert merge(mode='FULL_STAGE', method='pann', pwm_source='measured',
+                     inductor_resistance_ohm=.2, winding_capacitance_f=0.,
+                     capacitor_esr_ohm=.1, capacitor_esl_h=0., switch_resistance_ohm=.04).method == 'pann'
     with pytest.raises(ValueError, match='circuit_fit'):
         FitOptions(mode='FULL_STAGE', method='weighted_integral')
     req.ui_context.options = selected
