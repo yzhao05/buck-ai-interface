@@ -17,7 +17,7 @@ function executionSelectionQuestion(selection,methods,sources,{allowAuto=false,m
   if(!selection?.method_evidence?.trim() || !Array.isArray(selection.methods) || !methods.every(value=>selection.methods.includes(value)))
     missing.push(tr(fullPann?'请确认使用完整非理想 PANN。':methods.includes('circuit_fit')?'请确认使用开关电路波形拟合。':'计算方法：抗噪加权积分、PANN，还是两种都运行？'));
   if(!selection?.pwm_evidence?.trim() || !Array.isArray(selection.pwm_sources) || !(sources.every(value=>selection.pwm_sources.includes(value)) || (allowAuto&&selection.pwm_sources.includes('auto'))))
-    missing.push(tr(fullPann?'请确认回放 CSV 中的 T1 实测门极 PWM。':'PWM 来源：CSV 实测 PWM、控制器重建，还是明确采用自动判断？'));
+    missing.push(tr(fullPann?'请确认回放 CSV 中的 T1 实测门极 PWM。':mode==='FULL_STAGE'?'PWM 来源：CSV 实测门极、模型闭环，还是自动判断？':'PWM 来源：CSV 实测 PWM、控制器重建，还是明确采用自动判断？'));
   return missing.length?tr('开始前请先选择：')+'\n\n'+missing.map(item=>'- '+item).join('\n')+'\n\n'+tr('尚未启动辨识；请回复具体选项后继续。'):'';
 }
 function identificationReviewFeedback(){
@@ -48,7 +48,7 @@ function identificationReviewFeedback(){
   if($('fit-mode').value!=='FULL_STAGE' && pwmSource()==='controller' && $('controller-confirmed').value!=='yes')requirement+=' '+tr('控制器接线与参数尚未确认，请核对后在基本信息中确认电路配置。');
   const inputIssue=fullPannInputIssue();
   if(inputIssue)requirement+=' '+tr(inputIssue);
-  else if(state.dataset&&m&&pwmSource()==='measured'&&!m.pwm)requirement+=' '+tr('当前未映射实际 PWM 列，请补齐，或选择并确认控制器重建。');
+  else if(state.dataset&&m&&pwmSource()==='measured'&&!m.pwm)requirement+=' '+tr(missingMeasuredPwmHint());
   return '\n\n'+tr('开始前请核对以下两项：')+'\n\n1. **'+tr('列与单位映射')+'**：'+mapping+
     '\n\n2. **'+tr('实验设置')+'**：'+settings.join('；')+'。'+requirement+
     '\n\n'+tr('核对完成且数据就绪后，点击“开始参数辨识”，或明确回复“开始参数辨识”。本次不会自动启动。');

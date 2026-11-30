@@ -65,11 +65,28 @@ require('node:child_process').execFileSync('.venv/Scripts/python.exe',['-c',
   await page.locator('#fit-mode').selectOption('FULL_STAGE');
   assert.equal(await page.locator('#fit-method').inputValue(),'circuit_fit');
   await page.locator('#pwm-source').selectOption('auto');
-  assert.equal(await page.evaluate(()=>pwmSource()),'controller');
+  assert.equal(await page.evaluate(()=>pwmSource()),'measured');
+  assert.equal(await page.evaluate(()=>resolvePwmSource('auto','FULL_STAGE','circuit_fit',{pwm:null})),'controller');
+  assert.equal(await page.locator('#inductor-resistance').getAttribute('placeholder'),'');
+  const missingGate=await page.evaluate(()=>{
+    const original=state.mapping;
+    try {
+      state.mapping={...original,pwm:null};
+      document.getElementById('pwm-source').value='measured';
+      controls();readyStatus();
+      return [document.getElementById('identify').disabled,document.getElementById('job-status').textContent,identificationReviewFeedback()];
+    } finally {
+      state.mapping=original;document.getElementById('pwm-source').value='auto';controls();readyStatus();
+    }
+  });
+  assert.equal(missingGate[0],true);
+  assert.match(missingGate[1],/select the closed-loop model/);
+  assert.match(missingGate[2],/select the closed-loop model/);
   if(!await page.locator('#fit-method option[value="pann"]').isDisabled()){
    await page.locator('#fit-method').selectOption('pann');
    for(const id of await page.evaluate(()=>BuckCircuit.parts.map(p=>p[2])))await page.locator('#'+id).fill('');
    assert.equal(await page.evaluate(()=>pwmSource()),'measured');
+   assert.match(await page.locator('#parasitic-hint').innerText(),/requires mapped, measured PWM/);
    assert(await page.locator('#identify').isEnabled());
    const selection=await page.evaluate(()=>executionSelectionQuestion(null,['pann'],['measured'],{mode:'FULL_STAGE'}));
    assert.match(selection,/full nonideal PANN/);
@@ -92,7 +109,49 @@ require('node:child_process').execFileSync('.venv/Scripts/python.exe',['-c',
   await page.locator('#save-circuit').click();
   await page.locator('#pwm-source').selectOption('measured');
   assert.equal(await page.evaluate(()=>options().controller.reference_V),4.9);
+  const seeds = page.locator('#circuit-fit-seeds');
+  await seeds.locator('summary').click();
+  assert.match(await seeds.innerText(), /Optimizer starting values/);
+  assert.doesNotMatch(await seeds.innerText(), /[\u3400-\u9fff]/);
+  await page.locator('#seed-stage-cw').fill('300');
+  await page.locator('#seed-stage-c').fill('50');
+  assert.deepEqual(await page.evaluate(()=>options().circuit_fit_initial), {Cw_F:300e-12, C_F:50e-6});
+  assert.equal(await page.evaluate(()=>options().capacitance_f), null);
+  await page.locator('#stage-cw').fill('0');
+  assert(await page.locator('#seed-stage-cw').isHidden());
+  assert.deepEqual(await page.evaluate(()=>options().circuit_fit_initial), {C_F:50e-6});
+  await page.locator('#seed-stage-c').fill('0');
+  assert(await page.locator('#identify').isDisabled());
+  await page.locator('#seed-stage-c').fill('');
   await page.locator('#pwm-source').selectOption('auto');
+  assert(await seeds.isVisible());
+  const scoringMatch=await page.evaluate(()=>{
+    const previous={file_sha256:state.dataset.sha256,mapping:state.mapping,options:options(),
+      diagnostics:{fixed_step_s:2e-9,multistart:{lc_consensus:true}}};
+    const oldMatch=resultMatchesCurrent(previous);
+    previous.diagnostics.multistart.scoring_observations=1000;
+    return [oldMatch,resultMatchesCurrent(previous)];
+  });
+  assert.deepEqual(scoringMatch,[false,true],'Measured-gate fits from before full-interval scoring can be rerun');
+  await page.locator('#pwm-source').selectOption('controller');
+  assert(await seeds.isHidden());
+  assert.equal(await page.evaluate(()=>options().circuit_fit_initial), null);
+  for(const id of await page.evaluate(()=>BuckCircuit.parts.map(p=>p[2])))await page.locator('#'+id).fill('');
+  const historicalMatch=await page.evaluate(()=>{
+    const previous={file_sha256:state.dataset.sha256,mapping:state.mapping,options:options(),diagnostics:{fixed_step_s:2e-9}};
+    const oldMatch=resultMatchesCurrent(previous);
+    previous.diagnostics.closed_loop_joint_strategy='staged';
+    return [oldMatch,resultMatchesCurrent(previous)];
+  });
+  assert.deepEqual(historicalMatch,[false,true],'Legacy seven-unknown closed-loop estimates can be rerun');
+  // The same solver also changed for L/C plus one free parasitic.
+  for(const id of ['inductor-resistance','stage-esl','stage-ron','capacitor-esr'])await page.locator('#'+id).fill('0');
+  const mixedMatch=()=>page.evaluate(()=>resultMatchesCurrent({
+    file_sha256:state.dataset.sha256,mapping:state.mapping,options:options(),diagnostics:{fixed_step_s:2e-9}
+  }));
+  assert.equal(await mixedMatch(),false);
+  await page.locator('#stage-cw').fill('0');
+  assert.equal(await mixedMatch(),true,'L/C-only closed-loop fits use their existing solver');
   const reference=page.locator('#circuit-preview img');
   await reference.evaluate(img=>img.decode());
   assert((await reference.getAttribute('src')).includes('buck-with-parasitics.png'));

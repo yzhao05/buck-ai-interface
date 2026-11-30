@@ -107,17 +107,24 @@ def fit(train, options, history):
                 pass  # The standard full-window initialization remains available.
     varying_resonance = 2 in free or 5 in free
     measured_lc = history is not None and 0 in free and 3 in free
+    joint_closed = history is None and 0 in free and 3 in free and len(free)>2
     try:
         if measured_lc:
             from .full_stage_measured import measured_lc_fit
             result, diagnostics["multistart"] = measured_lc_fit(train, history, options, parts,
                 free, bounds, replay, [part[0] for part in PARTS])
+        elif joint_closed:
+            from .full_stage_closed import closed_loop_joint_fit
+            result, diagnostics["multistart"] = closed_loop_joint_fit(train, options, parts, free,
+                bounds, residual, [part[0] for part in PARTS])
+            diagnostics["closed_loop_joint_strategy"] = (
+                "startup_continuation" if diagnostics["multistart"]["startup_windows_s"] else "full_window_multistart")
         elif startup_result is not None and startup_result.success and np.sqrt(np.mean(startup_result.fun**2)) <= 1e-7:
             result = startup_result
         else:
             result = optimize(parts)
     except (ValueError, np.linalg.LinAlgError, FloatingPointError):
-        if measured_lc or (not varying_resonance and not (startup_result is not None and startup_result.success)):
+        if measured_lc or joint_closed or (not varying_resonance and not (startup_result is not None and startup_result.success)):
             raise
         result = None
     if startup_result is not None and startup_result.success and (
@@ -127,7 +134,7 @@ def fit(train, options, history):
     # second basin whose capacitive/inductive reactance equals the load at
     # the sampling Nyquist frequency. Fixed and omitted values stay intact.
     alternate = None
-    if not measured_lc and varying_resonance and (result is None or not result.success or np.sqrt(np.mean(result.fun**2)) > 1e-5):
+    if not (measured_lc or joint_closed) and varying_resonance and (result is None or not result.success or np.sqrt(np.mean(result.fun**2)) > 1e-5):
         seed = parts.copy()
         omega = np.pi / np.median(dt)
         for i, value in ((2, 1/(omega*options.resistance_ohm)), (5, options.resistance_ohm/omega)):
@@ -156,10 +163,9 @@ def fit(train, options, history):
     tol = max(s[0]*1e-7,1e-8*np.sqrt(len(result.fun)/2))
     weak = np.sum(vh[s<tol]**2,axis=0)>.05
     weak |= result.active_mask!=0
-    if measured_lc:
-        for i in (0,3):
-            if diagnostics["multistart"]["lc_span_pct"].get(PARTS[i][0],0) > 5:
-                weak[free==i] = True
+    if joint_closed or measured_lc:
+        spans = diagnostics["multistart"]["parameter_span_pct"]
+        weak |= np.array([spans.get(PARTS[i][0],0)>5 for i in free])
     # A small normalized sensitivity relative to the residual also indicates
     # poor practical resolution even if the Jacobian is mathematically full rank.
     weak |= np.linalg.norm(result.jac,axis=0) < np.linalg.norm(result.fun)*.05
@@ -167,8 +173,11 @@ def fit(train, options, history):
     for i, partner in ((2,0),(5,3)):
         if i in free and parts[partner]>0 and np.median(dt)>np.pi*np.sqrt(parts[i]*parts[partner])/4:
             weak[free==i] = True
+    # Use the same finite reporting ceiling for a rank-zero Jacobian as for
+    # rank-deficient matrices with some nonzero sensitivity.
+    condition = 1e30 if s[-1] <= 1e-30*s[0] else float(s[0]/s[-1])
     diagnostics.update(weak_parameters=unavailable+[PARTS[i][0] for i in free[weak]],
-                       identifiability_condition_number=float(min(s[0]/max(s[-1],1e-30),1e30)),
+                       identifiability_condition_number=condition,
                        parameter_at_bound=bool(np.any(result.active_mask)),evaluations=result.nfev)
     return parts,diagnostics
 

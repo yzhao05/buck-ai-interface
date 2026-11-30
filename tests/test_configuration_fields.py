@@ -10,7 +10,7 @@ from test_configuration import provider, request
 
 
 def test_seven_parameter_method_matches_ui_and_rejects_conflicting_requests():
-    from backend.schemas import FitOptions
+    from backend.schemas import FitOptions, Mapping
     req = request('切换七参数模式')
     for execute in (False, True):
         def merge(**fields):
@@ -20,6 +20,10 @@ def test_seven_parameter_method_matches_ui_and_rejects_conflicting_requests():
         assert (selected.method, selected.pwm_source) == ('circuit_fit', 'measured')
         assert merge(mode='FULL_STAGE', pwm_source='controller').pwm_source == 'controller'
         assert merge(mode='FULL_STAGE', pwm_source='auto').pwm_source == 'controller'
+        req.ui_context.mapping = Mapping(time='t', current='i', voltage='v', pwm='gate')
+        assert merge(mode='FULL_STAGE', pwm_source='auto').pwm_source == 'measured'
+        assert merge(mode='FULL_STAGE', pwm_source='controller').pwm_source == 'controller'
+        req.ui_context.mapping = None
         measured = merge(mode='FULL_STAGE', method='pann', pwm_source='auto',
                          inductor_resistance_ohm=.4, winding_capacitance_f=30e-12,
                          capacitor_esr_ohm=.3, capacitor_esl_h=15e-9, switch_resistance_ohm=.04)

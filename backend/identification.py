@@ -27,6 +27,11 @@ def review_reasons(metrics, diagnostics, method):
     condition = diagnostics.get("identifiability_condition_number", diagnostics.get("CR_condition_number", 0))
     if condition > 100:
         reasons.append({"code": "condition_number", "value": float(condition), "threshold": 100})
+    multistart = diagnostics.get("multistart", {})
+    if multistart.get("comparable_starts") == 1:
+        reasons.append({"code": "single_comparable_start"})
+    elif multistart.get("lc_consensus") is False:
+        reasons.append({"code": "lc_starts_disagree"})
     training = diagnostics.get("pann", {}) if method == "pann" else {}
     if training.get("stop_reason") == "time_budget":
         reasons.append({"code": "pann_time_budget", "completed_epochs": training.get("completed_epochs"), "requested_epochs": training.get("epochs")})
@@ -260,6 +265,10 @@ def identify(dataset: Dataset, mapping: Mapping, options: FitOptions, *, progres
         a = a[:, :3]
         notes = [n for n in notes if not n.startswith("未选择 PWM 列")]
     elif a.shape[1] != 4:
+        if full:
+            if options.method == "pann":
+                raise ValueError("完整非理想 PANN 需要映射实际门极 PWM。")
+            raise ValueError("请映射实际门极 PWM 列，或选择模型闭环。")
         raise ValueError("实测 PWM 模式需要 CSV 开关状态列；三列 CSV 请改选已知控制器重建并确认电路配置。")
     lower = a[0, 0] if options.start_s is None else options.start_s
     upper = a[-1, 0] if options.end_s is None else options.end_s
@@ -384,8 +393,6 @@ def identify(dataset: Dataset, mapping: Mapping, options: FitOptions, *, progres
     reasons = review_reasons(metrics, diagnostics, options.method)
     if full and diagnostics.get("weak_parameters"):
         reasons.append({"code":"weak_circuit_parameters"})
-    if diagnostics.get("multistart", {}).get("comparable_starts") == 1:
-        reasons.append({"code":"single_comparable_start"})
     quality = "需复核" if reasons else "模型内拟合一致"
     if any(reason["code"] in ("current_nrmse", "voltage_nrmse", "parameter_at_bound", "condition_number") for reason in reasons):
         notes.append("留出误差或可辨识性检查未通过经验阈值；检查负载突变、PWM 对齐、初始状态及模型遗漏。")

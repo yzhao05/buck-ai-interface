@@ -27,6 +27,16 @@ window.BuckCircuit = (() => {
     ["Ron_ohm","switch_resistance_ohm","stage-ron","开关导通电阻 Ron","Ω",1]
   ];
   const number = value => Number.isFinite(Number(value)) ? Number(Number(value).toPrecision(6)).toString() : "—";
+  for (const [,,id,name,,scale] of parts) {
+    const label = el(id).closest("label").cloneNode(true);
+    label.firstChild.replaceWith(I.node(name));
+    const input = label.querySelector("input");
+    input.id = "seed-" + id;
+    input.min = String(1e-16 * scale);
+    input.required = false;
+    input.removeAttribute("placeholder");
+    el("circuit-fit-seed-fields").append(label);
+  }
   function read() {
     let saved = {};
     try { saved = JSON.parse(el("controller-parameters").value || "{}"); } catch {}

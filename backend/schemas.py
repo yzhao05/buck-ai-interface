@@ -1,4 +1,4 @@
-from typing import Literal
+from typing import Annotated, Literal
 import json
 import math
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator, create_model
@@ -80,6 +80,14 @@ class FitOptions(StrictModel):
     include_parasitics: bool = False
     inductor_resistance_ohm: float | None = Field(default=None, ge=0, le=1000)
     capacitor_esr_ohm: float | None = Field(default=None, ge=0, le=1000)
+    # Omit absent seeds from serialized configurations to preserve older result identities.
+    circuit_fit_initial: dict[str, Annotated[float, Field(strict=True, ge=1e-16)]] | None = Field(
+        default=None, max_length=7, exclude_if=lambda value: value is None)
+
+    @field_validator("circuit_fit_initial")
+    @classmethod
+    def empty_seeds_use_automatic_starts(cls, value):
+        return value or None
 
     @model_validator(mode="after")
     def require_parasitics(self):
@@ -103,6 +111,20 @@ class FitOptions(StrictModel):
             return self
         if self.include_parasitics and (self.inductor_resistance_ohm is None or self.capacitor_esr_ohm is None):
             raise ValueError("考虑寄生电阻时，必须填写电感绕组电阻和电容 ESR（Ω，可显式填写 0）。")
+        return self
+
+    @model_validator(mode="after")
+    def validate_circuit_fit_initial(self):
+        if self.circuit_fit_initial is None:
+            return self
+        if (self.mode != "FULL_STAGE" or self.method != "circuit_fit" or self.pwm_source != "measured"
+                or self.inductance_h is not None or self.capacitance_f is not None):
+            raise ValueError("CircuitFit initial estimates require measured PWM and free L and C.")
+        from .full_stage import PARTS
+        available = {key: upper for key, field, _, upper in PARTS if getattr(self, field) is None}
+        for key, value in self.circuit_fit_initial.items():
+            if key not in available or not math.isfinite(value) or value > available[key]:
+                raise ValueError(f"Invalid CircuitFit initial estimate for {key}. Check the free parameters and SI limits.")
         return self
 
 
@@ -142,7 +164,7 @@ def partial_model(name, source, exclude=()):
 
 ControllerChanges = partial_model('ControllerChanges', ControllerParameters)
 MappingChanges = partial_model('MappingChanges', Mapping)
-FitChanges = partial_model('FitChanges', FitOptions, ('controller', 'pwm_source', 'method', 'joint_zero_is_fixed'))
+FitChanges = partial_model('FitChanges', FitOptions, ('controller', 'pwm_source', 'method', 'joint_zero_is_fixed', 'circuit_fit_initial'))
 
 
 class IdentificationTuning(FitChanges):

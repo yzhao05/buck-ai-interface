@@ -24,6 +24,19 @@ def run(t, gate, y, entries):
     return identify(data, Mapping(**suggest_mapping(data)), opts)
 
 
+@pytest.mark.parametrize(("method", "advice"), [
+    ("pann", "完整非理想 PANN 需要映射实际门极 PWM。"),
+    ("circuit_fit", "请映射实际门极 PWM 列，或选择模型闭环。"),
+])
+def test_missing_gate_advice_matches_full_stage_method(waveform, method, advice):
+    t, _, _ = waveform
+    data = read_csv(pd.DataFrame(dict(time=t, current=1., voltage=12.)).to_csv(index=False).encode(), "scope.csv")
+    options = FitOptions(mode="FULL_STAGE", method=method, pwm_source="measured")
+    with pytest.raises(ValueError) as error:
+        identify(data, Mapping(**suggest_mapping(data)), options)
+    assert str(error.value) == advice
+
+
 def test_closed_loop_lc_fit_from_default_with_fixed_parasitics(waveform):
     from backend.full_stage import fit, predict
     t, _, parts = waveform
@@ -132,6 +145,22 @@ def test_explicit_zero_in_simplified_web_mode():
     assert estimated_resistances(settings)==(False,True)
 
 
+def test_initial_estimates_are_separate_from_fixed_components():
+    base = dict(mode="FULL_STAGE", pwm_source="measured", method="circuit_fit")
+    seed = {"Cw_F": 300e-12, "C_F": 50e-6}
+    opts = FitOptions(**base, circuit_fit_initial=seed)
+    assert opts.capacitance_f is None and opts.winding_capacitance_f is None
+    assert opts.model_dump()["circuit_fit_initial"] == seed
+    assert "circuit_fit_initial" not in FitOptions(**base).model_dump()
+    assert FitOptions(**base, circuit_fit_initial={}).model_dump() == FitOptions(**base).model_dump()
+    for changes in ({"circuit_fit_initial":{"C_F":0}}, {"circuit_fit_initial":{"C_F":True}},
+                    {"circuit_fit_initial":{"Cw_F":1}}, {"circuit_fit_initial":{"TYPO":1}},
+                    {"winding_capacitance_f":0}, {"inductance_h":1e-4},
+                    {"pwm_source":"controller"}, {"method":"pann"}):
+        with pytest.raises(ValueError):
+            FitOptions(**{**base, "circuit_fit_initial":seed, **changes})
+
+
 def test_ignored_capacitor_disconnects_its_series_branch(waveform):
     t,gate,original=waveform
     parts=original.copy()
@@ -203,6 +232,15 @@ def test_measured_clock_preserves_half_ticks_after_csv_roundoff(waveform):
     result = run(t, gate, y, parts)
     assert result["diagnostics"]["fixed_step_s"] == 1e-9
     assert result["metrics"]["voltage_rmse_V"] < 1e-6
+
+
+def test_unexcited_switch_has_singular_sensitivity(waveform):
+    t, _, parts = waveform
+    gate = np.zeros_like(t)
+    measured = simulate(t, gate, 28, 6, parts, 1e5)
+    result = run(t, gate, measured, [*parts[:6], None])
+    assert result["diagnostics"]["weak_parameters"] == ["Ron_ohm"]
+    assert result["diagnostics"]["identifiability_condition_number"] == 1e30
 
 
 def test_plecs_switching_edge_reference():

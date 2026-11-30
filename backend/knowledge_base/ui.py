@@ -45,7 +45,7 @@ entry('identification-panel', '进入参数辨识 / 退出辨识', 'enter-identi
       '进入参数辨识打开左侧参数表单和右侧分析区域；退出辨识收起辨识界面。这些按钮切换界面，不等于开始计算或取消已提交的任务。真正计算使用“开始参数辨识”。')
 entry('pwm-source', 'PWM 来源', 'pwm-source controller-settings',
       'PWM来源 自动 实测 重建 pwm source measured controller auto',
-      '七参数模式的自动选项取决于辨识方法：CircuitFit 用预测输出电压驱动 RC 反馈与 PWM；完整非理想 PANN 从上电时刻回放已映射的实测门极，缺少 PWM 列时无法启动。显式选择实测 PWM 可回放门极，两种方式都计入取样电流，使用电路编辑器保存的反馈参数。简化模型的自动选项在映射中有 PWM 列时使用实测状态，否则使用已知控制器重建；CSV 实际开关状态：必须有实际 0/1 PWM 列；三列 CSV·已知控制器重建：使用训练电压和已确认 RC 控制电路生成 PWM。重建仅适用于固定接线的非同步 Buck，固定已知 R 识别 L/C，CSV 从 t=0 开始、负载恒定、结束小于1 ms。重建不是测量；留出段用预测电压自主闭环。')
+      '七参数 CircuitFit 在自动模式下优先回放已映射的实测门极，缺少门极列时使用模型闭环。用户也可显式选择门极回放或模型闭环。完整非理想 PANN 从上电时刻回放已映射的实测门极，缺少 PWM 列时无法启动。门极回放和闭环仿真均计入取样电流，使用电路编辑器保存的反馈参数。简化模型的自动选项在映射中有 PWM 列时使用实测状态，否则使用已知控制器重建；CSV 实际开关状态：必须有实际 0/1 PWM 列；三列 CSV·已知控制器重建：使用训练电压和已确认 RC 控制电路生成 PWM。重建仅适用于固定接线的非同步 Buck，固定已知 R 识别 L/C，CSV 从 t=0 开始、负载恒定、结束小于1 ms。重建不是测量；留出段用预测电压自主闭环。')
 entry('controller-confirm', '确认电路配置', 'controller-confirmed',
       '确认 接线 参数 controller confirmed topology',
       '只有实际电路接线与默认图一致、参数与当前设置一致，才选已确认。简化模型依赖训练电压重建 PWM 时需要确认。七参数自主闭环使用模型上电状态。修改电路设置、输入电压、频率、负载后通常需重新确认。上传参考图不能自动确认，也不能改变计算模型的固定拓扑。')
@@ -62,9 +62,10 @@ entry('frequency', '开关频率', 'frequency circuit-frequency', '开关频率 
 entry('fit-mode', '辨识目标 LC / LCR / LC_RL_RC / FULL_STAGE 与已知负载', 'fit-mode fixed-r circuit-fixed-r fixed-r-label',
       '辨识目标 LC LCR 固定负载 已知负载电阻 resistance_ohm mode load resistance',
       'FULL_STAGE 按模型上电初态与固定内部步长拟合七项器件，支持模型闭环或实测 PWM 回放。LCR 联合估计电感L、电容C、负载R；LC只估计L/C，R使用填写的已知负载，单位Ω、默认6，必须大于0.01且不超过100000。R不是ESR或电感绕组电阻。LC_RL_RC固定负载R、联合估计L/C及未指定的电阻；每项rL/rC正数固定，留空估计、0忽略该项。控制器重建支持LC和LC_RL_RC。电路编辑器的已知负载保存后同步左栏。')
-entry('method', '计算方法：开关电路波形拟合 / PANN / 抗噪加权积分', 'fit-method method-hint pann-settings',
-      '计算方法 PANN 加权积分 weighted_integral method PyTorch 灰色',
-      'FULL_STAGE 支持 circuit_fit；选择 PANN 时映射实测门极、L/C 留空，负载固定，五项寄生分别留空估计或填写固定值，按模型上电初态连续预测。简化模型的抗噪加权积分直接输出端点零权重积分估计，不做PANN微调，无需PyTorch。PANN以积分估计为初值继续优化参数与状态，需要后端PyTorch可用；不可用时选项禁用。PANN不保证更准确。切换方法会显示/隐藏PANN专属设置。')
+entry('method', '计算方法：开关电路波形拟合 / PANN / 抗噪加权积分',
+      'fit-method method-hint pann-settings circuit-fit-seeds seed-stage-l seed-inductor-resistance seed-stage-cw seed-stage-c seed-capacitor-esr seed-stage-esl seed-stage-ron',
+      '计算方法 PANN 加权积分 weighted_integral method PyTorch 灰色 CircuitFit 优化初值 starting values multistart',
+      'FULL_STAGE 选用 CircuitFit 并回放实测 PWM 时，若 L 和 C 都待估，可在初值设置中为未知器件填写拟合起点，留空使用自动起点。已知值和忽略项在电路参数栏设置。程序比较多个起点的训练误差，显示选中解和自定义起点的结果。选择 PANN 时映射实测门极、L/C 留空，负载固定，五项寄生分别留空估计或填写固定值，按模型上电初态连续预测。简化模型的抗噪加权积分直接输出端点零权重积分估计，不做PANN微调，无需PyTorch。PANN以积分估计为初值继续优化参数与状态，需要后端PyTorch可用；不可用时选项禁用。PANN不保证更准确。切换方法会显示/隐藏PANN专属设置。')
 entry('pann-state', 'PANN 窗口初值', 'pann-state', '窗口初值 联合估计 固定测量初值 pann_initial_state initial state',
       '联合估计从含噪训练数据优化窗口初始电流/电压，另有50轮状态预热；固定测量初值把每个训练窗口起点的测量值作为初始条件，是对照选项。仅适用于简化 PANN。留出验证连续运行，不逐窗口重置状态，也不以干净参考选初值。')
 entry('pann-window', 'PANN 窗口长度', 'pann-cycles', '窗口长度 自动 训练噪声 pann_window_cycles window length',

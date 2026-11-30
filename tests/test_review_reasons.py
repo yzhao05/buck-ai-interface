@@ -33,3 +33,14 @@ def test_all_simultaneous_gates_are_retained():
 
 def test_epoch_budget_and_best_position_do_not_establish_stability():
     assert review_reasons(dict(current_nrmse_pct=0, voltage_nrmse_pct=0), evidence(pann=dict(stop_reason="epoch_budget", best_at_budget_end=False)), "pann") == [{"code":"pann_insufficient_history"}]
+
+
+@pytest.mark.parametrize(("count", "consensus", "expected"), [
+    (1, False, ["single_comparable_start"]),
+    (2, False, ["lc_starts_disagree"]),
+    (2, True, []),
+])
+def test_small_waveform_errors_still_require_lc_agreement(count, consensus, expected):
+    diagnostics = evidence(multistart={"comparable_starts": count, "lc_consensus": consensus})
+    reasons = review_reasons(dict(current_nrmse_pct=.01, voltage_nrmse_pct=.01), diagnostics, "circuit_fit")
+    assert [r["code"] for r in reasons] == expected

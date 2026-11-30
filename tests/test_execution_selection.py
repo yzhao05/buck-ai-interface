@@ -131,3 +131,9 @@ def test_full_pann_selection_requests_only_supported_method_and_gate():
     assert "实测门极 PWM" in str(error.value)
     assert "控制器重建" not in str(error.value)
     assert "加权积分" not in str(error.value)
+
+
+def test_full_circuit_fit_offers_autonomous_loop_for_missing_source():
+    with pytest.raises(ValueError, match="模型闭环") as error:
+        require_execution_selection(None, ["circuit_fit"], ["controller"], mode="FULL_STAGE")
+    assert "控制器重建" not in str(error.value)

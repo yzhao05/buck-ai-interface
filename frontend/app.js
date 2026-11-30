@@ -261,11 +261,15 @@ async function api(path, {method = "GET", body, signal, timeout, asBlob = false,
 }
 function resolvePwmSource(selected, mode, method, mapping) {
   if (selected !== "auto") return selected;
-  if (mode === "FULL_STAGE") return method === "pann" ? "measured" : "controller";
+  if (mode === "FULL_STAGE") return method === "pann" || mapping?.pwm ? "measured" : "controller";
   return mapping && !mapping.pwm ? "controller" : "measured";
 }
 function pwmSource() {
   return resolvePwmSource($("pwm-source").value, $("fit-mode").value, $("fit-method").value, state.mapping);
+}
+function usesCircuitFitSeeds() {
+  return $("fit-mode").value === "FULL_STAGE" && $("fit-method").value === "circuit_fit"
+    && pwmSource() === "measured" && !$("stage-l").value && !$("stage-c").value;
 }
 function prepareControllerDefaults() {
   if ($("fit-mode").value === "FULL_STAGE" || pwmSource() !== "controller") return;
@@ -288,12 +292,15 @@ function controls() {
   const fullPann = full && method.value==="pann";
   const pannOption=method.querySelector('[value="pann"]');
   ui(pannOption, pannOption.disabled ? "PANN · 需后端 PyTorch" : full ? "PANN · 完整非理想模型，联合辨识" : "PANN · 物理网络微调");
-  ui($("pwm-source").querySelector('[value="auto"]'), fullPann ? "自动：回放实测门极 PWM" : full ? "自动：使用 PLECS 模型闭环" : "自动：有 PWM 列则使用，否则重建");
+  ui($("pwm-source").querySelector('[value="auto"]'), fullPann ? "自动：回放实测门极 PWM" : full ? "自动：有门极列时回放，否则使用模型闭环" : "自动：有 PWM 列则使用，否则重建");
   if(jointParasitics && $("include-parasitics").value!=="true") {
     $("include-parasitics").value="true";
     $("controller-confirmed").value="no";
   }
-  for(const id of ["inductor-resistance","capacitor-esr"]) $(id).required=!jointParasitics;
+  for(const id of ["inductor-resistance","capacitor-esr"]) {
+    $(id).required=!jointParasitics;
+    $(id).placeholder=jointParasitics ? "" : "0";
+  }
   const waiting = historyLocked();
   $("chat-mode").disabled=waiting || !state.connected || !$("chat-mode").querySelector("option:not(:disabled)");
   $("diagnostic-reference-file").disabled=waiting || !state.result;
@@ -331,29 +338,39 @@ function controls() {
   $("controller-settings").hidden = !reconstructed || full;
   $("fit-mode").querySelector('[value="LCR"]').disabled = reconstructed;
   if (reconstructed && $("fit-mode").value === "LCR") $("fit-mode").value = "LC";
-  ui($("parasitic-hint"), jointParasitics ? "联合模式：负载 R 固定；每项电阻留空辨识，正数固定，0 忽略。CSV 电压必须是输出端 vo。" : "两项均为已知值，不参与辨识。开启后请填写两项，可显式填写 0；CSV 电压必须是输出端 vo。");
-  if(full) ui($("parasitic-hint"),"七项分别设置：留空辨识，正数固定，0 忽略。使用绕组电流与输出端电压，自动模式按模型闭环运行。选择实测 PWM 可回放门极信号。");
+  if(full) ui($("parasitic-hint"),fullPann
+    ? "完整非理想 PANN：映射实测 PWM，填写负载 R，将 L、C 留空。寄生项留空参与联合估计，填写数值则固定。"
+    : "七项分别设置：留空辨识，正数固定，0 忽略。使用绕组电流和输出端电压。自动模式优先回放已映射的实际门极，缺少门极列时使用模型闭环。");
+  else ui($("parasitic-hint"), jointParasitics ? "联合模式：负载 R 固定；每项电阻留空辨识，正数固定，0 忽略。CSV 电压必须是输出端 vo。" : "两项均为已知值，不参与辨识。开启后请填写两项，可显式填写 0；CSV 电压必须是输出端 vo。");
   const parasiticEnabled = $("include-parasitics").value === "true";
   $("parasitic-settings").hidden = !parasiticEnabled;
   const parameterIds=full ? BuckCircuit.parts.map(p=>p[2]) : ["inductor-resistance","capacitor-esr"];
   const parasiticMissing = parasiticEnabled && parameterIds.some(id=>!(jointParasitics && $(id).value==="" && !$(id).validity.badInput) && !validNumericInput($(id)));
+  const showSeeds = usesCircuitFitSeeds();
+  $("circuit-fit-seeds").hidden = !showSeeds;
+  let invalidSeed = false;
+  for (const [,,id] of BuckCircuit.parts) {
+    const input = $("seed-" + id);
+    const available = showSeeds && !$(id).value;
+    input.disabled = waiting || !available;
+    input.closest("label").hidden = !available;
+    if (available && (input.validity.badInput || (input.value && !validNumericInput(input)))) invalidSeed = true;
+  }
+  $("seed-input-error").hidden = !invalidSeed;
   ui($("parasitic-error"),full?"请检查七项参数的单位和范围，或清空相应输入框以辨识。":"请填写电感绕组电阻和电容 ESR（Ω，0～1000），再开始辨识。");
   $("parasitic-error").hidden = !parasiticMissing;
   const sameResult = resultMatchesCurrent(state.result);
-  $("identify").disabled = !state.identificationOpen || !state.connected || !state.mapping || waiting || sameResult || parasiticMissing;
+  $("identify").disabled = !state.identificationOpen || !state.connected || !state.mapping || waiting || sameResult || parasiticMissing || invalidSeed;
   $("identify-complete-hint").hidden = !state.result;
   ui($("identify-complete-hint"), sameResult
     ? "当前配置已完成辨识。修改上方参数后可重新辨识。"
-    : "左侧设置已更改。右侧保留上次结果，点击开始参数辨识后更新。");
+    : "右侧显示上次结果。点击开始参数辨识后，将按当前设置重新计算。");
   $("fixed-r-label").hidden = $("fit-mode").value === "LCR";
   $("method-hint").hidden = $("fit-method").value !== "weighted_integral";
   for (const id of ["include-parasitics","inductor-resistance","capacitor-esr","map-time","map-current","map-voltage","map-pwm","time-unit","current-unit","voltage-unit","vin","frequency","fit-mode","fixed-r","fit-method","pann-state","pann-cycles","pann-epochs","start-ms","end-ms","train-fraction","pwm-source","controller-confirmed"]) $(id).disabled = waiting;
   for(const [, , id] of BuckCircuit.parts) $(id).disabled=waiting;
   if(full) {
-    if(fullPann) {
-      ui($("parasitic-hint"),"完整非理想 PANN：映射实测 PWM，填写负载 R，将 L、C 留空。寄生项留空参与联合估计，填写数值则固定。");
-      if(fullPannInputIssue()) $("identify").disabled=true;
-    }
+    if(fullPann && fullPannInputIssue()) $("identify").disabled=true;
     if(pwmSource()==="measured" && !state.mapping?.pwm) $("identify").disabled=true;
   }
   renderIdentificationPlan();
@@ -422,6 +439,11 @@ function fullPannInputIssue() {
   if (["stage-l","stage-c"].some(id => $(id).value!=="" || $(id).validity.badInput)) return "完整非理想 PANN 要求将 L 和 C 留空。";
   return "";
 }
+function missingMeasuredPwmHint() {
+  return $("fit-mode").value==="FULL_STAGE"
+    ? "请映射实际门极 PWM 列，或选择模型闭环。"
+    : "当前未映射实际 PWM 列，请补齐，或选择并确认控制器重建。";
+}
 function readyStatus() {
   const issue=fullPannInputIssue();
   if (issue) {
@@ -430,7 +452,7 @@ function readyStatus() {
   }
   ui($("job-status"), $("fit-mode").value==="FULL_STAGE" && pwmSource()==="controller" ? "数据就绪 · 可开始辨识" : pwmSource() === "controller"
     ? ($("controller-confirmed").value === "yes" ? "三列数据就绪 · 固定 R 辨识 L/C" : "请确认已知控制电路配置后开始辨识")
-    : state.mapping?.pwm ? "数据就绪 · 可开始辨识" : "无 PWM 列：请在基本信息选择已知控制器重建并确认配置，或补充实际 PWM。");
+    : state.mapping?.pwm ? "数据就绪 · 可开始辨识" : missingMeasuredPwmHint());
 }
 function validNumericInput(el) {
   // Disabled controls are excluded from browser constraint validation. Chat
@@ -449,7 +471,18 @@ function options({allowIncompleteParasitics=false}={}) {
   const missingDraft = id => (full || allowIncompleteParasitics || $("fit-mode").value==="LC_RL_RC") && $(id).value === "" && !$(id).validity.badInput;
   if(includeParasitics && ["inductor-resistance","capacitor-esr"].some(id=>!missingDraft(id) && !validNumericInput($(id))))
     throw new Error(tr("请填写电感绕组电阻和电容 ESR（Ω，0～1000），再开始辨识。"));
+  const seeds = {};
+  if (usesCircuitFitSeeds()) {
+    for (const [key,,id,,,scale] of BuckCircuit.parts) {
+      const input = $("seed-" + id);
+      if (!$(id).value && (input.value || input.validity.badInput)) {
+        if (!validNumericInput(input)) throw new Error(tr("请检查初值范围或留空使用自动起点。"));
+        seeds[key] = Number((Number(input.value) / scale).toPrecision(15));
+      }
+    }
+  }
   return {include_parasitics:includeParasitics,
+    circuit_fit_initial:Object.keys(seeds).length ? seeds : null,
     ...($("fit-mode").value==="LC_RL_RC" ? {joint_zero_is_fixed:true} : {}),
     inductor_resistance_ohm:includeParasitics && !missingDraft("inductor-resistance") ? numeric("inductor-resistance") : null,
     capacitor_esr_ohm:includeParasitics && !missingDraft("capacitor-esr") ? numeric("capacitor-esr") : null,
@@ -475,9 +508,18 @@ function resultMatchesCurrent(result) {
   // Drafts may be temporarily blank/invalid while typing. They never invalidate a completed run.
   if (!resultMatchesData(result)) return false;
   if (result.options?.mode === "FULL_STAGE" && !result.diagnostics?.fixed_step_s) return false;
+  // The new closed-loop solver covers free L and C with any free parasitic.
+  const opts = result.options;
+  if (opts?.mode === "FULL_STAGE" && opts.method === "circuit_fit" && opts.pwm_source === "controller"
+      && opts.inductance_h == null && opts.capacitance_f == null
+      && BuckCircuit.parts.filter(([,field]) => opts[field] == null).length > 2
+      && !result.diagnostics?.closed_loop_joint_strategy) return false;
+  // Older measured-gate fits ranked starts on a subset of training observations.
+  if (usesCircuitFitSeeds() && !result.diagnostics?.multistart?.scoring_observations) return false;
   try {
     return Object.entries(options()).every(([key,value]) => value && typeof value === "object"
-      ? Object.entries(value).every(([field,number])=>result.options?.[key]?.[field] === number)
+      ? (key !== "circuit_fit_initial" || Object.keys(value).length === Object.keys(result.options?.[key] || {}).length)
+        && Object.entries(value).every(([field,number])=>result.options?.[key]?.[field] === number)
       : (result.options?.[key] ?? (key==="include_parasitics" ? false : null)) === value);
   } catch { return false; }
 }
@@ -600,7 +642,7 @@ async function startFit({fromChat=false,waitForCompletion=false,onSubmitted=null
     if(fromChat){
       const question=executionSelectionQuestion(executionSelection,[fitOptions.method],[fitOptions.pwm_source],{mode:fitOptions.mode,allowAuto:$('pwm-source').value==='auto'});
       if(question)throw new Error(question);
-      if(fitOptions.pwm_source==='measured'&&!state.mapping.pwm)throw new Error(tr('当前未映射实际 PWM 列，请补齐，或选择并确认控制器重建。'));
+      if(fitOptions.pwm_source==='measured'&&!state.mapping.pwm)throw new Error(tr(missingMeasuredPwmHint()));
     }
     state.busy = true; controls(); invalidateResult(); notice();
     await ensureDatasetAvailable();
@@ -826,6 +868,7 @@ function displayReviewReasons() {
     } else if (reason.code==="pann_stability_short") {
       text=`${tr("末段连续稳定次数不足")}: ${reason.value} < ${reason.threshold}`;
     } else if(reason.code==="single_comparable_start") text=tr("仅一组初值达到相近训练误差，尚无法验证 L、C 的多初值一致性。");
+    else if(reason.code==="lc_starts_disagree") text=tr("训练误差相近的起点给出了不同的 L 或 C。");
     else if(reason.code==="weak_circuit_parameters") text=tr("部分器件参数对当前波形不敏感，请查看七参数结果中的标记。");
     else text=tr("此项复核原因尚无法显示，请查看计算条件与诊断。");
     const li=document.createElement("li");li.textContent=text;list.append(li);
@@ -893,7 +936,22 @@ function displayResult({preserveZoom=false}={}) {
   }
   const starts=r.diagnostics.multistart;
   if(starts && Array.isArray(starts.trials)){
+    if(typeof starts.lc_consensus==="boolean"){
+      seedNote+=tr(starts.lc_consensus ? "不同初值得到的 L、C 一致（5% 判据）" : "L、C 的多初值一致性待复核")+"\n";
+    }
     seedNote+=`${tr("达到相近训练误差的初值组数")} ${starts.comparable_starts} / ${starts.distinct_starts ?? starts.trials.length}\n`;
+    const userTrial=starts.trials.find(trial=>trial.user_initial || trial.start==="user_initial");
+    if(userTrial?.fit_status){
+      const outcomes={selected:"已选用该起点的结果",comparable:"训练误差接近选中解",higher_residual:"训练误差较大，已采用其他起点的结果",failed:"该起点求解失败，已采用其他起点的结果"};
+      const values=userTrial.fitted_SI;
+      const localLC=Number.isFinite(values?.L_H)&&Number.isFinite(values?.C_F)
+        ? ` (L = ${fmt(values.L_H*1e6,6)} µH, C = ${fmt(values.C_F*1e6,6)} µF)` : "";
+      if(outcomes[userTrial.fit_status]) seedNote+=`${tr("自定义初值的拟合结果")} · ${tr(outcomes[userTrial.fit_status])}${localLC}\n`;
+      const selected=starts.trials.find(trial=>trial.start===starts.selected_start);
+      if(userTrial!==selected && Number.isFinite(userTrial.normalized_train_rmse) && Number.isFinite(selected?.normalized_train_rmse)){
+        seedNote+=`${tr("归一化训练 RMSE（自定义起点 / 选中解）")} ${fmt(userTrial.normalized_train_rmse)} / ${fmt(selected.normalized_train_rmse)}\n`;
+      }
+    }
     const span=starts.lc_span_pct;
     if(Number.isFinite(span?.L_H) && Number.isFinite(span?.C_F)){
       seedNote+=`${tr("近优解的参数极差 / 均值")} · L ${fmt(span.L_H,4)}% · C ${fmt(span.C_F,4)}%\n`;
@@ -1530,6 +1588,10 @@ $("close-report-location").onclick=()=>$("report-location-dialog").close();
 $("confirm-report-files").onclick=()=>{$("report-location-dialog").close();void exportReports({filesOnly:true});};
 ui($("download-report"),reportFolderUnavailableReason() ? "↓ 导出报告（PDF + JSON）" : "↓ 导出报告文件夹");
 setupChatImages();
+for (const [,,id] of BuckCircuit.parts) $("seed-" + id).oninput = () => {
+  controls();
+  persistConversation();
+};
 $("csv-file").onchange = event => { if(event.target.files[0]) void importData(event.target.files[0]); };
 $("close-notice").onclick = () => notice();
 $("load-demo").onclick = $("empty-demo").onclick = () => void importData();

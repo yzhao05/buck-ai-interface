@@ -115,7 +115,7 @@ def extract(dataset: Dataset, mapping: Mapping):
     if np.max(dt) > 1.05 * np.min(dt):
         notes.append("非均匀时间采样：统计使用时间加权；积分法保留原时间轴，PWM 按前值保持。")
     if not mapping.pwm:
-        notes.append("未选择 PWM 列：可分析波形；固定 R 的 L/C 辨识可选择已知控制器重建，需确认电路配置。")
+        notes.append("未选择 PWM 列：可分析波形。七参数 CircuitFit 可使用模型闭环。简化模型可在确认电路配置后使用已知控制器重建。")
     return a, notes
 
 

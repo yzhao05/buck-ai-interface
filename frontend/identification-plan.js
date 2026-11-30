@@ -114,17 +114,20 @@ async function acceptIdentificationPlan(action,context){
 function startQueuedIdentificationPlan(){
   if(currentIdentificationPlan()?.status==='queued' && !historyLocked())void continueIdentificationPlan();
 }
+function affectsPlanInputs(id) {
+  return !id.startsWith('seed-') && !['fit-method','selected-result','chat-images','chat-pdf','controller-image','reasoning-mode'].includes(id);
+}
 function planInputs(){
   return JSON.stringify({sha256:state.dataset?.sha256,mapping:state.mapping,
-    fields:experimentFields.filter(id=>!['fit-method','selected-result','chat-images','chat-pdf','controller-image','reasoning-mode'].includes(id)).map(id=>[id,$(id).value])});
+    fields:experimentFields.filter(affectsPlanInputs).map(id=>[id,$(id).value])});
 }
 function planInputsMatch(saved){
   const current=planInputs();
   if(saved===current)return true;
   try{
     const previous=JSON.parse(saved);
-    // Older fingerprints included the chat mode among the experiment fields.
-    previous.fields=previous.fields.filter(([id])=>id!=="reasoning-mode");
+    // Older fingerprints also stored the chat mode or CircuitFit-only starting values.
+    previous.fields=previous.fields.filter(([id])=>affectsPlanInputs(id));
     return JSON.stringify(previous)===current;
   }catch{return false;}
 }

@@ -415,6 +415,9 @@ def reason_text(reason: Reason, zh: bool) -> tuple[str, str]:
     if reason.code == "single_comparable_start":
         return (t("仅一组初值达到相近训练误差。", "Only one start attained comparable training error."),
                 t("换工况或增加开关边沿观测，再检查 L、C 的一致性。","Check L and C with another operating condition or better switching-edge coverage."))
+    if reason.code == "lc_starts_disagree":
+        return (t("训练误差相近的起点给出了不同的 L 或 C。", "Starts with comparable training errors disagree on L or C."),
+                t("核对开关边沿采样，并用另一段含暂态的波形检验参数。", "Check switching-edge sampling and verify the parameters on another transient waveform."))
     if reason.code == "weak_circuit_parameters":
         return (t("部分器件参数受当前波形约束较弱。","Some parameters are weakly constrained by the waveforms."),
                 t("核对采样带宽，或固定已知的器件值。","Check sampling bandwidth or fix independently known values."))

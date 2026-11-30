@@ -23,7 +23,12 @@ def require_execution_selection(selection, methods, sources, *, allow_auto=False
     if not selection.method_evidence.strip() or not set(methods)<=set(selection.methods):
         missing.append('请确认使用完整非理想 PANN。' if full_pann else '请确认使用开关电路波形拟合。' if 'circuit_fit' in methods else '计算方法：抗噪加权积分、PANN，还是两种都运行？')
     if not selection.pwm_evidence.strip() or not (set(sources)<=set(selection.pwm_sources) or (allow_auto and 'auto' in selection.pwm_sources)):
-        missing.append('请确认回放 CSV 中的 T1 实测门极 PWM。' if full_pann else 'PWM 来源：CSV 实测 PWM、控制器重建，还是明确采用自动判断？')
+        if full_pann:
+            missing.append('请确认回放 CSV 中的 T1 实测门极 PWM。')
+        elif 'circuit_fit' in methods:
+            missing.append('PWM 来源：CSV 实测门极、模型闭环，还是自动判断？')
+        else:
+            missing.append('PWM 来源：CSV 实测 PWM、控制器重建，还是明确采用自动判断？')
     if missing:
         raise ValueError('开始前请先向用户询问并确认以下选择：\n'+'\n'.join(missing)+'\n尚未启动辨识。')
     return selection.model_dump()
