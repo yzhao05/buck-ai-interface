@@ -97,7 +97,7 @@ def test_pann_step_and_gradients():
     i,vo=states[:,0],states[:,1]
     vc=(1+.12/base.Ro)*vo-.12*(i-inputs[:,1])
     ic=i-vo/base.Ro-inputs[:,1]
-    expected_i=torch.stack((i[0]+base.dt/base.L*(28-vo[0]-.25*i[0]),i[1])).flatten()
+    expected_i=torch.stack((i[0]+base.dt/base.L[0]*(28-vo[0]-.25*i[0]),i[1]))
     expected_vo=(vc+base.dt/base.Co*ic+.12*(expected_i-inputs[:,2]))/(1+.12/base.Ro)
     torch.testing.assert_close(actual,torch.stack((expected_i,expected_vo),dim=1))
     actual.square().sum().backward()
