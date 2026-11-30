@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import plecs_local
-from .data import MAX_BYTES
+from .data import CSV_TOO_LARGE, MAX_BYTES
 
 TOOL = {'type':'function','function':{'name':'search_local_csv',
     'description':'列出配置目录及子目录中的 CSV 名称、相对路径和文件 ID，不读取内容。省略过滤条件可浏览目录；query 匹配连续的文件名片段或相对路径；terms 匹配相对路径中全部片段，顺序不限。由你决定查询、翻页、比较候选和选择文件。导入用 configure_identification 的 assets.csv_id。',
@@ -88,7 +88,7 @@ def selected_file(owner, relative, identifier):
             if not stat.S_ISREG(info.st_mode) or file_id(owner,root,path.as_posix(),info) != identifier:
                 raise ValueError('CSV or configured folder changed; search again')
             if info.st_size > MAX_BYTES:
-                raise ValueError('CSV exceeds 32 MB')
+                raise ValueError(CSV_TOO_LARGE)
         check()
         yield stream
         check()
@@ -98,7 +98,7 @@ def read(owner, relative, identifier):
     with selected_file(owner,relative,identifier) as stream:
         raw = stream.read(MAX_BYTES+1)
     if len(raw)>MAX_BYTES:
-        raise ValueError('CSV exceeds 32 MB')
+        raise ValueError(CSV_TOO_LARGE)
     return raw
 
 
@@ -110,8 +110,8 @@ def verify_selection(owner, relative_path, id):
         while chunk := stream.read(64*1024):
             size += len(chunk)
             if size > MAX_BYTES:
-                raise ValueError('CSV exceeds 32 MB')
+                raise ValueError(CSV_TOO_LARGE)
             digest.update(chunk)
     if not size:
-        raise ValueError('CSV is empty')
+        raise ValueError("文件为空，请从 PLECS 重新导出数据。")
     return {'bytes':size, 'sha256':digest.hexdigest()}

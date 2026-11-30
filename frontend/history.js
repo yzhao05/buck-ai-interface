@@ -17,19 +17,22 @@ function csvScope() { return conversationPrefix + activeConversation.id; }
 function csvWarning(text = "") {
   ui($("csv-storage-status"), text); $("csv-storage-status").hidden = !text;
 }
-async function archiveCurrentCsv(file = null) {
+async function archiveCurrentCsv(file = null, signal) {
   if (!state.dataset) return;
   try {
     const scope = csvScope(), dataset = state.dataset;
     if (!file) {
       const stored = await window.BuckAttachments.load(scope, dataset.sha256, activeConversation.file_epoch || 0);
-      if (stored && await csvDigest(stored.blob)===dataset.sha256) { state.csvFile = stored.blob; csvWarning(); return; }
-      file = await api(`/api/datasets/${dataset.dataset_id}/csv`, {asBlob:true,timeout:null});
+      if (stored && await csvDigest(stored.blob)===dataset.sha256) { signal?.throwIfAborted(); state.csvFile = stored.blob; csvWarning(); return; }
+      file = await api(`/api/datasets/${dataset.dataset_id}/csv`, {asBlob:true,timeout:CSV_TIMEOUT_MS,signal});
     }
+    signal?.throwIfAborted();
     state.csvFile = file;
     await window.BuckAttachments.save(scope, dataset.sha256, dataset.filename, file, activeConversation.file_epoch || 0);
+    signal?.throwIfAborted();
     csvWarning();
   } catch {
+    signal?.throwIfAborted();
     csvWarning(serverArchiveOnly() ? "CSV 尚未归档。请保持页面打开并重试同步。" : "CSV 未能保存到浏览器，请检查存储空间与权限。后端备份请查看同步状态；确认有有效副本前，请保留原文件。");
   }
 }

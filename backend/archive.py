@@ -18,6 +18,7 @@ from fastapi import APIRouter, Depends, File, Header, HTTPException, UploadFile
 from fastapi.responses import Response
 from pydantic import Field
 
+from .csv_upload import read_csv_upload
 from .data import MAX_BYTES
 from .memory_usage import log_memory
 from .schemas import StrictModel, SavedExperiment
@@ -225,7 +226,7 @@ def delete_conversation(identifier: UUID, account=Depends(owner)):
 @router.post("/conversations/{identifier}/files/{sha}")
 async def save_file(identifier: UUID, sha: str, epoch: int, file: UploadFile = File(...), account=Depends(owner)):
     try:
-        raw = await file.read(MAX_BYTES+1)
+        raw = await read_csv_upload(file)
         store.save_file(account,str(identifier),epoch,sha,Path(file.filename or "waveform.csv").name,raw)
         return {"sha256":sha}
     finally: await file.close()

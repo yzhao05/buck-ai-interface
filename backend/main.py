@@ -54,6 +54,7 @@ from .schemas import AnalysisRequest, ChatRequest, FitRequest
 from .report import ReportRequest, build_pdf
 
 from . import manual_import
+from .csv_upload import read_csv_upload
 from . import archive, openai_relay
 from . import local_csv
 from .deployment import archive_on_volume, hosted
@@ -82,7 +83,7 @@ TTL = 3600
 async def size_limit(request: Request, call_next):
     length = request.headers.get("content-length")
     if length and (not length.isdigit() or int(length) > MAX_BYTES + 1024 * 1024):
-        return JSONResponse(status_code=413, content={"detail": "请求过大，CSV 上限为 32 MB。"})
+        return JSONResponse(status_code=413, content={"detail": "请求体超过服务端大小限制。"})
     # Reject missing/incorrect credentials before parsing an upload body.
     bridge_worker = request.url.path in {'/api/bridge/claim', '/api/bridge/heartbeat'} or request.url.path.startswith('/api/bridge/complete/')
     if TOKEN and request.url.path.startswith("/api/") and request.url.path != "/api/health" and not bridge_worker and not request.url.path.startswith("/api/openai-relay/") and request.method != "OPTIONS":
@@ -144,7 +145,7 @@ def add_dataset(raw, name, owner, *, reference=False, keep_dataset_id=None):
     # Parsing expands CSV bytes into arrays/objects; serialize this peak across
     # uploads and demo requests, including synchronous worker threads.
     if not dataset_parse_slot.acquire(blocking=False):
-        raise HTTPException(503, "Another CSV is being parsed. Please retry shortly.")
+        raise HTTPException(503, "已有 CSV 正在解析，请稍后重试。")
     try:
         return _add_dataset(raw, name, owner, reference=reference, keep_dataset_id=keep_dataset_id)
     finally:
@@ -154,8 +155,10 @@ def add_dataset(raw, name, owner, *, reference=False, keep_dataset_id=None):
 def _add_dataset(raw, name, owner, *, reference=False, keep_dataset_id=None):
     try:
         data = read_csv(raw, name)
-    except (ValueError, UnicodeError) as exc:
-        raise HTTPException(422, str(exc))
+    except UnicodeDecodeError as exc:
+        raise HTTPException(422, "CSV 编码无法读取，请重新导出为 UTF-8 或 GB18030。") from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
     # Preserve exact CSV bytes for export without retaining a full second
     # waveform representation alongside the parsed frame throughout a chat.
     packed_csv = zlib.compress(raw, level=1)
@@ -191,7 +194,7 @@ def health():
     if connector in ("online", "offline") or (connector == "direct" and os.getenv("OPENAI_API_KEY", "").strip()):
         available.append("gpt-6.1-terra")
     return {"status": "ok", "version": "0.1.0", "chat_mode": available[0] if available else "unavailable",
-            "chat_models": available, "openai_connector": connector,
+            "chat_models": available, "openai_connector": connector, "csv_upload_gzip": True,
             "model": "gpt-6.1-terra" if available == ["gpt-6.1-terra"] else os.getenv("DEEPSEEK_MODEL", "deepseek-flash"), "requires_token": bool(TOKEN), "app_auth_header": APP_TOKEN_HEADER,
             "pann_available": pann_available(),
             "source_url": os.getenv("SOURCE_URL", ""), "archive_enabled": True,
@@ -204,9 +207,7 @@ async def upload(file: UploadFile = File(...), owner: str = Depends(session), re
     try:
         if not (file.filename or "").lower().endswith(".csv"):
             raise HTTPException(422, "请上传 .csv 文件。")
-        raw = await file.read(MAX_BYTES + 1)
-        if len(raw) > MAX_BYTES:
-            raise HTTPException(413, "CSV 超过 32 MB。")
+        raw = await read_csv_upload(file)
         return await run_in_threadpool(add_dataset, raw, Path(file.filename).name, owner,
                                        reference=reference, keep_dataset_id=keep_dataset_id)
     finally:
@@ -316,6 +317,8 @@ def start_fit(body: FitRequest, owner):
         # Look up and pin the dataset in the same critical section as admission.
         dataset = get_dataset(body.dataset_id, owner)
         if body.options.method == "pann" and not pann_available():
+            if body.options.mode == "FULL_STAGE":
+                raise HTTPException(422, "完整非理想 PANN 需要 PyTorch；当前可选择 CircuitFit。")
             raise HTTPException(422, "此后端未安装 PANN 依赖，请选择积分辨识。")
         pending = [j for j in jobs.values() if j["status"] in ("queued", "running")]
         for job_id, job in jobs.items():
@@ -620,6 +623,8 @@ async def run_chat(body, *, owner, host, origin):
                 current = await invoke('get_identification_result')
                 if not current or current.get('error'):
                     return {'status':'unavailable','error':'当前结果无效，未运行对照。'}
+                if current.get('options', {}).get('mode') == 'FULL_STAGE':
+                    return {'status':'unavailable','error':'完整功率级使用模型上电初态，两状态窗口初值交换不适用。'}
                 source, source_id = current, body.result_id
                 with lock:
                     if current.get('method') != 'pann':

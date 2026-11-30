@@ -77,6 +77,30 @@ def select_window_cycles(train, frequency_hz, requested):
     return min(desired, supported), "training noise >=0.5% RMS: prefer 3 cycles; otherwise 1; preserve >=4 windows", ratio
 
 
+def run_worker(payload, executable):
+    environment = {k: v for k, v in os.environ.items() if k not in ("DEEPSEEK_API_KEY", "OPENAI_API_KEY", "OPENAI_RELAY_TOKEN", "APP_ACCESS_TOKEN")}
+    environment["PYTHONIOENCODING"] = "utf-8"
+    # Wait for the selected epoch count, however long the worker needs.
+    response = subprocess.run([str(executable), "-m", "backend.pann_worker"],
+        input=json.dumps(payload), text=True, encoding="utf-8", capture_output=True,
+        cwd=Path(__file__).resolve().parents[1], env=environment,
+        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+    if response.returncode == 2:
+        try:
+            error = json.loads(response.stdout).get("training_error")
+        except (ValueError, AttributeError):
+            error = None
+        if isinstance(error, str) and error:
+            raise ValueError(error)
+    if response.returncode:
+        raise ValueError("现有 PANN 环境运行失败，请确认该环境可导入 NumPy 和 PyTorch。")
+    try:
+        result = json.loads(response.stdout)
+        return np.asarray(result["parameters"]), result["diagnostics"]
+    except (ValueError, KeyError) as exc:
+        raise ValueError("PANN 环境返回的结果格式异常。") from exc
+
+
 def refine(train, initial, options):
     from .parasitics import resistances, estimated_resistances, JOINT_MODE, PARAMETER_KEYS
     rl, rc = resistances(options)
@@ -88,22 +112,13 @@ def refine(train, initial, options):
         executable = Path(os.environ["PANN_PYTHON"])
         if not executable.is_file():
             raise ValueError("PANN_PYTHON 指向的解释器不存在，请检查后端配置。")
-        payload = {"train": train.tolist(), "initial": initial.tolist(),
-                   "options": {k: getattr(options, k) for k in ("vin", "frequency_hz", "mode", "epochs", "pann_initial_state", "pann_window_cycles", "include_parasitics", "inductor_resistance_ohm", "capacitor_esr_ohm")}}
-        environment = {k: v for k, v in os.environ.items() if k not in ("DEEPSEEK_API_KEY", "OPENAI_API_KEY", "OPENAI_RELAY_TOKEN", "APP_ACCESS_TOKEN")}
-        environment["PYTHONIOENCODING"] = "utf-8"
-        # Wait for the selected epoch count, however long the worker needs.
-        response = subprocess.run([str(executable), "-m", "backend.pann_worker"],
-            input=json.dumps(payload), text=True, encoding="utf-8", capture_output=True,
-            cwd=Path(__file__).resolve().parents[1], env=environment,
-            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
-        if response.returncode:
-            raise ValueError("现有 PANN 环境运行失败，请确认该环境可导入 NumPy 和 PyTorch。")
-        try:
-            result = json.loads(response.stdout)
-            return np.asarray(result["parameters"]), result["diagnostics"]
-        except (ValueError, KeyError) as exc:
-            raise ValueError("PANN 环境返回的结果格式异常。") from exc
+        worker_fields = ("vin", "frequency_hz", "mode", "epochs", "pann_initial_state",
+                         "pann_window_cycles", "include_parasitics", "inductor_resistance_ohm",
+                         "capacitor_esr_ohm")
+        worker_options = {key: getattr(options, key) for key in worker_fields}
+        worker_options["joint_zero_is_fixed"] = getattr(options, "joint_zero_is_fixed", False)
+        payload = {"train": train.tolist(), "initial": initial.tolist(), "options": worker_options}
+        return run_worker(payload, executable)
     try:
         import torch
         from torch import nn

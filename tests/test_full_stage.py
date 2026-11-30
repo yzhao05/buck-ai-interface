@@ -24,6 +24,53 @@ def run(t, gate, y, entries):
     return identify(data, Mapping(**suggest_mapping(data)), opts)
 
 
+def test_closed_loop_lc_fit_from_default_with_fixed_parasitics(waveform):
+    from backend.full_stage import fit, predict
+    t, _, parts = waveform
+    t = t[:201]
+    options = FitOptions(mode="FULL_STAGE", **{
+        field: value for (_, field, _, _), value in zip(PARTS, parts)
+        if field not in ("inductance_h", "capacitance_f")})
+    train = np.column_stack((t, predict(t, None, options, parts)))
+    estimated, diag = fit(train, options, None)
+    np.testing.assert_allclose(estimated, parts, rtol=1e-4)
+    assert diag["lc_initialization_used"] == "startup_transient"
+    assert diag["startup_window_samples"] == np.count_nonzero(t <= .25/options.frequency_hz)
+    assert {k for k,v in diag["parameter_status"].items() if v == "estimate"} == {"L_H", "C_F"}
+
+
+@pytest.mark.parametrize("index", [1, 4, 6])
+def test_single_parasitic_keeps_all_other_parts_fixed(waveform, index):
+    from backend.full_stage import fit, predict
+    t, _, parts = waveform
+    t = t[:101]
+    options = FitOptions(mode="FULL_STAGE", **{
+        field: value for i, ((_, field, _, _), value) in enumerate(zip(PARTS, parts))
+        if i != index})
+    train = np.column_stack((t, predict(t, None, options, parts)))
+    estimate, diag = fit(train, options, None)
+    assert diag["initialization_used"] == "startup_transient"
+    assert diag["startup_parameter_seeds_SI"].keys() == {PARTS[index][0]}
+    np.testing.assert_allclose(estimate, parts, rtol=1e-4)
+
+
+@pytest.mark.parametrize("start_us", [0, 3])
+def test_closed_loop_lc_without_startup_samples(waveform, start_us):
+    from backend.full_stage import fit, predict
+    _, _, parts = waveform
+    parts = list(parts)
+    parts[0] = parts[3] = 100e-6
+    t = (start_us + np.arange(10))*1e-6
+    options = FitOptions(mode="FULL_STAGE", **{
+        field: value for (_, field, _, _), value in zip(PARTS, parts)
+        if field not in ("inductance_h", "capacitance_f")})
+    train = np.column_stack((t, predict(t, None, options, parts)))
+    estimated, diag = fit(train, options, None)
+    assert diag["lc_initialization_used"] == "default"
+    assert "startup_window_samples" not in diag
+    np.testing.assert_allclose(estimated, parts, rtol=1e-5)
+
+
 def test_blank_and_mixed(waveform):
     t, gate, parts = waveform
     y = simulate(t,gate,28,6,parts,1e5)
@@ -31,6 +78,10 @@ def test_blank_and_mixed(waveform):
     np.testing.assert_allclose([result["parameters"][p[0]] for p in PARTS],parts,rtol=.015)
     assert result["metrics"]["voltage_nrmse_pct"] < .1
     assert set(result["diagnostics"]["parameter_status"].values()) == {"estimate"}
+    starts = result["diagnostics"]["multistart"]
+    assert len(starts["trials"]) >= 3
+    assert len({t["start_SI"]["L_H"] for t in starts["trials"]}) >= 3
+    assert starts["selected_start"] in {t["start"] for t in starts["trials"] if t["success"]}
     parts = [*parts]
     parts[2] = parts[5] = 0.
     y = simulate(t,gate,28,6,parts,1e5)
@@ -121,7 +172,8 @@ def test_fit_keeps_the_converged_start(monkeypatch, waveform, first_ok, second_o
     t, gate, parts = waveform
     data = np.column_stack((t, gate, gate))
     opts = FitOptions(mode="FULL_STAGE", **{p[1]: (None if i == 2 else parts[i]) for i,p in enumerate(PARTS)})
-    outcomes = iter([first_ok, second_ok])
+    # Reject the startup seed, then compare the default and resonance fits.
+    outcomes = iter([False, first_ok, second_ok])
 
     def optimizer(_, x, **kwargs):
         converged = next(outcomes)
@@ -131,8 +183,26 @@ def test_fit_keeps_the_converged_start(monkeypatch, waveform, first_ok, second_o
 
     monkeypatch.setattr(full_stage, "least_squares", optimizer)
     fitted, diagnostics = full_stage.fit(data, opts, None)
+    assert diagnostics["initialization_used"] == ("default" if first_ok else "resonance")
     assert fitted[2] > 0
     assert diagnostics["parameter_status"]["Cw_F"] == "estimate"
+
+
+def test_measured_clock_preserves_half_ticks_after_csv_roundoff(waveform):
+    from backend.full_stage import measured_replay_step
+
+    _, _, parts = waveform
+    ticks = np.r_[np.arange(2000), np.arange(2000, 180001, 100)]
+    t = ticks * 1e-9
+    t[201] -= 1.001e-16
+    assert measured_replay_step(t[::2], t[::2]) == 2e-9
+    assert measured_replay_step(t[::2], t) == 1e-9
+    assert measured_replay_step(t, np.array([0., 7.5e-9])) == 2e-9
+    gate = ((ticks >= 201) & (ticks % 10000 < 4500)).astype(float)
+    y = simulate(t, gate, 28, 6, parts, 1e5, step_s=1e-9)
+    result = run(t, gate, y, parts)
+    assert result["diagnostics"]["fixed_step_s"] == 1e-9
+    assert result["metrics"]["voltage_rmse_V"] < 1e-6
 
 
 def test_plecs_switching_edge_reference():

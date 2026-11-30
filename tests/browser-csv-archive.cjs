@@ -4,7 +4,7 @@ const fs=require('node:fs');
 const path=require('node:path');
 const crypto=require('node:crypto');
 const assert=require('node:assert/strict');
-const origin='http://127.0.0.1:8001';
+const origin=process.env.TEST_BASE_URL || 'http://127.0.0.1:8001';
 const chrome={executablePath:process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe',headless:true};
 const ready=p=>p.locator('#send-chat:not([disabled])').waitFor({timeout:60000});
 async function archive(p){return p.evaluate(()=>{

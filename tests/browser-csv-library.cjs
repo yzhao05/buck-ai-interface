@@ -9,7 +9,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
  const openMenu=async()=>{await ready();await page.locator('#toggle-csv-library').click();await ready();};
  const closeMenu=async()=>{await page.locator('#toggle-csv-library').focus();await page.keyboard.press('Escape');};
  try{
-  await page.goto('http://127.0.0.1:8001');await ready();
+  await page.goto(process.env.TEST_BASE_URL || 'http://127.0.0.1:8001');await ready();
   await openMenu();assert((await page.locator('#csv-library-status').textContent()).includes('暂无历史'));await closeMenu();
   const raw=fs.readFileSync('examples/plecs_buck_case16a.csv','utf8');
   const upload=async(name,text)=>{await page.locator('#csv-file').setInputFiles({name,mimeType:'text/csv',buffer:Buffer.from(text)});await ready();};

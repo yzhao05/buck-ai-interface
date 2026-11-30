@@ -85,7 +85,7 @@ const target=process.env.BUCK_TEST_URL || 'http://127.0.0.1:8001/';
     const evidence=page.locator('.message.assistant').last().locator('.message-tools');
     assert(!/[\u3400-\u9fff]/.test((await evidence.allTextContents()).join('\n')),'All fixed response-panel labels and tool names must be English');
     assert.deepEqual(await page.locator('.message.assistant').last().locator('details summary').allTextContents(),[
-      'Error hypotheses and evidence','Simulation re-identification and error comparison','PLECS comparison experiment records']);
+      'Error hypotheses and evidence','Simulation re-identification and error comparison','PLECS comparison experiment records','Tool execution log']);
     const hypotheses=page.locator('.message.assistant').last().locator('details').first();
     const hypothesisText=await hypotheses.textContent();
     for(const label of ['Pending review','Supported by evidence','Ruled out','Unresolved','Systematic error floor'])assert(hypothesisText.includes(label));

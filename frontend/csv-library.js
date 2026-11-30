@@ -57,7 +57,7 @@ async function toggleCsvLibrary() {
       button.append(name,detail);
       button.onclick=()=>{
         if(historyLocked())return;
-        closeCsvLibrary();void importData(null,()=>historicalCsvFile(entry));
+        closeCsvLibrary();void importData(null,signal=>historicalCsvFile(entry,signal));
       };
       $("csv-library-list").append(button);
     }
@@ -67,7 +67,7 @@ async function toggleCsvLibrary() {
   } catch { ui($("csv-library-status"), "历史 CSV 列表读取失败，请稍后重试。"); }
   finally { state.busy=false;controls(); }
 }
-async function historicalCsvFile(entry) {
+async function historicalCsvFile(entry,signal) {
   const stillAvailable = ()=> {
     const record=readConversation(entry.conversationId);
     return entry.prefix===conversationPrefix && record && (record.file_epoch || 0)===entry.epoch
@@ -79,7 +79,7 @@ async function historicalCsvFile(entry) {
   if (blob && await csvDigest(blob)!==entry.sha256) blob=null;
   if (archiveEnabled && state.connected) {
     try {
-      const remote=await archiveRequest(`/conversations/${entry.conversationId}`,{timeout:5000});
+      const remote=await archiveRequest(`/conversations/${entry.conversationId}`,{timeout:5000,signal});
       if (remote.deleted || (remote.record.file_epoch || 0)>entry.epoch) throw new Error("deleted");
     } catch(error) {
       if(error.message==="deleted") throw new Error("此 CSV 所属会话已删除或数据已清除，请重新选择。");
@@ -88,9 +88,12 @@ async function historicalCsvFile(entry) {
   }
   if (!blob && archiveEnabled && state.connected) {
     try {
-      blob=await archiveRequest(`/conversations/${entry.conversationId}/files/${entry.sha256}`,{asBlob:true,timeout:null});
+      blob=await archiveRequest(`/conversations/${entry.conversationId}/files/${entry.sha256}`,{asBlob:true,timeout:CSV_TIMEOUT_MS,signal});
       if(await csvDigest(blob)!==entry.sha256)blob=null;
-    } catch { blob=null; }
+    } catch (error) {
+      if (error.status !== 404) throw error;
+      blob=null;
+    }
   }
   if (!stillAvailable()) throw new Error("此 CSV 所属会话已删除或数据已清除，请重新选择。");
   if (!blob) throw new Error("暂时无法从浏览器或后端恢复 CSV。请检查连接并重试同步；若两端均无有效副本，请重新上传原文件。");

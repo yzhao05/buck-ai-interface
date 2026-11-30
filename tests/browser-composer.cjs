@@ -110,9 +110,15 @@ const {chromium}=require('../.tmp/browser/node_modules/playwright-core');
    for(const width of [1440,1191,768,390,320]){
     await page.setViewportSize({width,height:1000});
     await page.locator('#reasoning-mode').selectOption('thinking');
-    const row=await page.locator('#chat-attachment-choice,#reasoning-mode').evaluateAll(elements=>elements.map(el=>{const r=el.getBoundingClientRect();return {x:r.x,right:r.right,cy:r.y+r.height/2};}));
+    const row=await page.locator('#chat-attachment-choice,#reasoning-mode,#chat-mode,#send-chat').evaluateAll(elements=>elements.map(el=>{const r=el.getBoundingClientRect();return {x:r.x,right:r.right,cy:r.y+r.height/2};}));
     assert(row[0].right<=row[1].x,'Attachment selector stays left of the mode selector');
-    assert(Math.max(...row.map(r=>r.cy))-Math.min(...row.map(r=>r.cy))<2,'Toolbar controls stay on one row');
+    assert(Math.abs(row[0].cy-row[1].cy)<2);
+    assert(row[2].right<=row[3].x && Math.abs(row[2].cy-row[3].cy)<2,'Model and send stay together');
+    if((await form.boundingBox()).width>402){
+     assert(row[1].right<=row[2].x && Math.abs(row[0].cy-row[3].cy)<2,'All four controls align on one row');
+    }else{
+     assert(row[2].cy>row[0].cy,'Narrow composers place model and send together below attachment and mode');
+    }
     assert(await page.locator('#reasoning-mode').evaluate(el=>{
      const style=getComputedStyle(el),canvas=document.createElement('canvas'),ctx=canvas.getContext('2d');ctx.font=style.font;
      return el.clientWidth-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight)>=ctx.measureText(el.selectedOptions[0].text).width+20;

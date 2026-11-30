@@ -38,6 +38,39 @@ def test_dense_plecs_csv_preserves_all_rows(client, monkeypatch):
     assert response.json()["rows"] == rows
 
 
+def test_gzip_csv_preserves_original_bytes_and_limits(client, monkeypatch):
+    import gzip
+    from backend import csv_upload
+    raw = b"time,current,voltage\n" + b"0,1,12\n" * 100
+    packed = gzip.compress(raw)
+    def upload(data):
+        return client.post("/api/datasets", files={"file": ("scope.csv", data, "application/vnd.buck.csv+gzip")})
+    response = upload(packed)
+    assert response.status_code == 200
+    dataset = response.json()
+    assert dataset["sha256"] == hashlib.sha256(raw).hexdigest()
+    assert client.get(f"/api/datasets/{dataset['dataset_id']}/csv").content == raw
+    assert upload(packed[:-1]).status_code == 422
+    monkeypatch.setattr(csv_upload, "MAX_BYTES", len(raw)-1)
+    assert upload(packed).status_code == 413
+
+
+@pytest.mark.parametrize(("raw", "reason"), [
+    (b"", "文件为空"),
+    (b"time,current\n0,1", "表头列数"),
+    (b"time,,voltage\n0,1,12", "空列名"),
+    (b"time,current,current\n0,1,12", "重复列名"),
+    (b"time,current,voltage\n0,1,12", "至少需要 30 行"),
+    (b"time,current,voltage\n0,1,12\n1,2,3,4", "行格式无效"),
+    (b"time,current,voltage\n" + b"0,1,2,3\n" * 30, "行格式无效"),
+    (b"time,current,voltage\n0,1,\xff", "编码无法读取"),
+])
+def test_csv_validation_reports_specific_reason(client, raw, reason):
+    response = client.post("/api/datasets", files={"file": ("scope.csv", raw)})
+    assert response.status_code == 422
+    assert reason in response.json()["detail"]
+
+
 def test_upload_fit_chat_and_isolation(client):
     demo=client.post("/api/demo"); assert demo.status_code==200
     data=demo.json()

@@ -11,12 +11,13 @@ const configurationFields={
 };
 const mappingFields={time:'map-time',current:'map-current',voltage:'map-voltage',pwm:'map-pwm',time_unit:'time-unit',current_unit:'current-unit',voltage_unit:'voltage-unit'};
 let pendingConfigurationStart=null;
-function executionSelectionQuestion(selection,methods,sources,{allowAuto=false}={}){
+function executionSelectionQuestion(selection,methods,sources,{allowAuto=false,mode}={}){
+  const fullPann=mode==="FULL_STAGE" && methods.length===1 && methods[0]==="pann";
   const missing=[];
   if(!selection?.method_evidence?.trim() || !Array.isArray(selection.methods) || !methods.every(value=>selection.methods.includes(value)))
-    missing.push(tr(methods.includes('circuit_fit')?'请确认使用开关电路波形拟合。':'计算方法：抗噪加权积分、PANN，还是两种都运行？'));
+    missing.push(tr(fullPann?'请确认使用完整非理想 PANN。':methods.includes('circuit_fit')?'请确认使用开关电路波形拟合。':'计算方法：抗噪加权积分、PANN，还是两种都运行？'));
   if(!selection?.pwm_evidence?.trim() || !Array.isArray(selection.pwm_sources) || !(sources.every(value=>selection.pwm_sources.includes(value)) || (allowAuto&&selection.pwm_sources.includes('auto'))))
-    missing.push(tr('PWM 来源：CSV 实测 PWM、控制器重建，还是明确采用自动判断？'));
+    missing.push(tr(fullPann?'请确认回放 CSV 中的 T1 实测门极 PWM。':'PWM 来源：CSV 实测 PWM、控制器重建，还是明确采用自动判断？'));
   return missing.length?tr('开始前请先选择：')+'\n\n'+missing.map(item=>'- '+item).join('\n')+'\n\n'+tr('尚未启动辨识；请回复具体选项后继续。'):'';
 }
 function identificationReviewFeedback(){
@@ -45,7 +46,9 @@ function identificationReviewFeedback(){
   if($('fit-method').value==='pann')settings.push(`${tr('训练轮数')} = ${$('pann-epochs').value}`);
   let requirement=tr('请核对这些设置是否与本次数据及实验工况一致。');
   if($('fit-mode').value!=='FULL_STAGE' && pwmSource()==='controller' && $('controller-confirmed').value!=='yes')requirement+=' '+tr('控制器接线与参数尚未确认，请核对后在基本信息中确认电路配置。');
-  if(state.dataset&&m&&pwmSource()==='measured'&&!m.pwm)requirement+=' '+tr('当前未映射实际 PWM 列，请补齐，或选择并确认控制器重建。');
+  const inputIssue=fullPannInputIssue();
+  if(inputIssue)requirement+=' '+tr(inputIssue);
+  else if(state.dataset&&m&&pwmSource()==='measured'&&!m.pwm)requirement+=' '+tr('当前未映射实际 PWM 列，请补齐，或选择并确认控制器重建。');
   return '\n\n'+tr('开始前请核对以下两项：')+'\n\n1. **'+tr('列与单位映射')+'**：'+mapping+
     '\n\n2. **'+tr('实验设置')+'**：'+settings.join('；')+'。'+requirement+
     '\n\n'+tr('核对完成且数据就绪后，点击“开始参数辨识”，或明确回复“开始参数辨识”。本次不会自动启动。');
@@ -82,6 +85,10 @@ function validConfigurationChanges(c){
 }
 function applyConfigurationChanges(c,{resetConfirmation=false}={}){
   const labels=[];
+  if (c.mode && c.mode!==$('fit-mode').value && !c.method) {
+    if (c.mode==='FULL_STAGE') $('fit-method').value='circuit_fit';
+    else if ($('fit-method').value==='circuit_fit') $('fit-method').value='weighted_integral';
+  }
   const circuitChanged=['vin','frequency_hz','resistance_ohm'].some(k=>k in c&&Number($(configurationFields[k][0]).value)!==c[k]*configurationFields[k][1])
     || (c.controller&&Object.entries(c.controller).some(([k,v])=>BuckCircuit.read()[k]!==v));
   if(resetConfirmation || circuitChanged || ['include_parasitics','inductor_resistance_ohm','capacitor_esr_ohm'].some(k=>k in c))$('controller-confirmed').value='no';
@@ -141,9 +148,9 @@ function addLocalCsvSelections(catalog,action){
     catalog.set(file.id,{id:file.id,kind:'csv',name:file.name,local:file});
   }
 }
-async function configurationCsvFile(item){
-  if(!item.local)return historicalCsvFile(item.entry);
-  const blob=await api('/api/local-csv/file',{method:'POST',body:{relative_path:item.local.relative_path,id:item.id},asBlob:true,timeout:null});
+async function configurationCsvFile(item,signal){
+  if(!item.local)return historicalCsvFile(item.entry,signal);
+  const blob=await api('/api/local-csv/file',{method:'POST',body:{relative_path:item.local.relative_path,id:item.id},asBlob:true,signal});
   if(item.local.sha256 && await csvDigest(blob)!==item.local.sha256)throw new Error('文件内容已变化，请重新选择。');
   return new File([blob],item.name,{type:'text/csv'});
 }
@@ -162,6 +169,12 @@ function validConfigurationExtras(action){
   return true;
 }
 async function prepareConfigurationExtras(action,context){
+  if (!action.assets?.csv_id && !action.analysis?.reference_csv_id) return stageConfigurationExtras(action,context);
+  const {signal,timer} = startCsvDeadline();
+  try { return await waitForImport(stageConfigurationExtras(action,context,signal),signal); }
+  finally { clearTimeout(timer); }
+}
+async function stageConfigurationExtras(action,context,signal){
   if(!validConfigurationExtras(action))throw new Error('配置操作格式无效。');
   const assets=action.assets||{}, analysis=action.analysis||{}, patch=action.mapping||{};
   if(assets.result_id&&(assets.csv_id||Object.keys(patch).length||action.start_after_apply))throw new Error('查看历史结果与更换输入或开始新辨识请分别发送指令。');
@@ -178,11 +191,11 @@ async function prepareConfigurationExtras(action,context){
   const staged={};
   if(assets.csv_id){
     const item=find(assets.csv_id,'csv');
-    staged.file=await configurationCsvFile(item);
+    staged.file=await configurationCsvFile(item,signal);
     const form=new FormData();form.append('file',staged.file);
     // Mapping and analysis can still fail. Keep the currently displayed dataset usable.
     const keep=state.dataset?.dataset_id;
-    staged.dataset=await api('/api/datasets'+(keep?'?keep_dataset_id='+encodeURIComponent(keep):''),{method:'POST',body:form});
+    staged.dataset=await api('/api/datasets'+(keep?'?keep_dataset_id='+encodeURIComponent(keep):''),{method:'POST',body:form,signal});
     const expected=item.local?.sha256 || item.entry?.sha256;
     if(expected && staged.dataset.sha256!==expected)throw new Error('文件内容已变化，请重新选择。');
   }
@@ -203,14 +216,14 @@ async function prepareConfigurationExtras(action,context){
     staged.mappingChanged=Object.entries(staged.mapping).some(([key,value])=>state.mapping?.[key]!==value);
     for(const key of ['time','current','voltage','pwm'])if(staged.mapping[key]!==null&&!data.columns.includes(staged.mapping[key]))throw new Error('目标 CSV 不包含指定的 '+key+' 列，请明确列映射后重试。');
     for(const [key,values] of Object.entries({time_unit:['s','ms','us','ns'],current_unit:['A','mA'],voltage_unit:['V','mV']}))if(!values.includes(staged.mapping[key]))throw new Error('列映射单位无效。');
-    staged.summary=await api('/api/analyze',{method:'POST',body:{dataset_id:data.dataset_id,mapping:staged.mapping}});
+    staged.summary=await api('/api/analyze',{method:'POST',body:{dataset_id:data.dataset_id,mapping:staged.mapping},signal});
   }
   if(Object.keys(analysis).length){
     if(!state.result&&!assets.result_id)throw new Error('请先选择或完成一次辨识，再设置真值或诊断参考。');
     if(staged.dataset||staged.mapping)throw new Error('更换数据/列映射后请先完成辨识，再设置真值或诊断参考。');
     if(analysis.reference_csv_id){
-      const item=find(analysis.reference_csv_id,'csv'),file=await configurationCsvFile(item),form=new FormData();form.append('file',file);
-      staged.reference=await api('/api/datasets?reference=true',{method:'POST',body:form});
+      const item=find(analysis.reference_csv_id,'csv'),file=await configurationCsvFile(item,signal),form=new FormData();form.append('file',file);
+      staged.reference=await api('/api/datasets?reference=true',{method:'POST',body:form,signal});
     }
     const existingRef=selectedDiagnosticReference();
     const referenceAvailable='reference_csv_id' in analysis?Boolean(staged.reference):Boolean(existingRef&&(!assets.result_id||existingRef.resultId===assets.result_id));

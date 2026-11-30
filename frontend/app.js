@@ -21,6 +21,7 @@ function savedToken(address) {
 }
 let base = savedValue("buck-api-url") || config.apiBaseUrl || (local ? location.origin : "");
 let accessToken = savedToken(base);
+let gzipCsvBackend = null;
 let sessionId = crypto.randomUUID();
 const state = { dataset: null, csvFile: null, mapping: null, summary: null, result: null, resultId: null, savedRun: null,
   truthDraft: {l:"",c:""}, truthComparison: null, truthError: "",
@@ -123,48 +124,148 @@ function showWaveform() {
   setPaneCollapsed("right", false);
   requestAnimationFrame(drawCharts);
 }
-function errorText(body) {
-  if (typeof body.detail === "string") return body.detail;
-  if (Array.isArray(body.detail)) return body.detail.map(e => `${e.loc?.slice(1).join(".")}: ${e.msg}`).join("\n");
-  return "请求失败，请检查后端服务。";
+function errorText(body, fallback) {
+  if (typeof body?.detail === "string" && body.detail.trim()) return body.detail;
+  if (Array.isArray(body?.detail)) {
+    const reasons = body.detail.filter(e => typeof e?.msg === "string").map(e =>
+      Array.isArray(e.loc) && e.loc.length > 1 ? `${e.loc.slice(1).join(".")}: ${e.msg}` : e.msg);
+    if (reasons.length) return reasons.join("\n");
+  }
+  return fallback;
 }
-async function api(path, {method = "GET", body, timeout = (method === "POST" && path.split("?")[0] === "/api/datasets" ? null : 90000), asBlob = false, archiveCode = "", archiveProtocol = "", owner = sessionId} = {}) {
+const CSV_TIMEOUT_MS = 120000;
+const httpErrorHints = {
+  400: "请求格式无效，请检查提交的数据。",
+  401: "身份验证失败，请检查连接设置中的应用口令。",
+  403: "服务拒绝访问，请检查账号或应用访问权限。",
+  404: "请求的资源不存在，请检查后端地址或重新选择数据。",
+  408: "服务端等待接收请求超时，请检查连接后重试。",
+  409: "请求与当前任务状态冲突，请检查正在运行的任务。",
+  413: "上传请求超过服务端大小限制。",
+  415: "服务不支持此次提交的文件格式。",
+  422: "提交的数据未通过服务端校验。",
+  429: "请求过于频繁，请稍后重试。",
+  500: "后端处理请求时发生内部错误，请查看后端日志。",
+  502: "网关未收到有效的后端响应。",
+  503: "服务暂不可用。",
+  504: "网关等待后端响应超时。"
+};
+
+function startCsvDeadline() {
+  const controller = new AbortController();
+  const {signal} = controller;
+  const timer = setTimeout(() => controller.abort(new Error("导入已达到 2 分钟上限。")), CSV_TIMEOUT_MS);
+  return {signal, timer};
+}
+
+// IndexedDB and file reads may outlive the import. Release the UI at the deadline.
+function waitForImport(work, signal) {
+  if (!signal) return work;
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    if (signal.aborted) abort();
+    else signal.addEventListener("abort", abort, {once:true});
+    Promise.resolve(work).then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+  });
+}
+
+async function prepareCsvTransfer(form, signal) {
+  const file = form.get("file");
+  if (!(file instanceof File) || file.size < 1024*1024 || file.size > 32*1024*1024 ||
+      typeof CompressionStream !== "function") return form;
+  const packed = await new Response(file.stream().pipeThrough(new CompressionStream("gzip"), {signal})).blob();
+  if (packed.size >= file.size) return form;
+  const transfer = new FormData();
+  for (const [key,value] of form) {
+    if (key === "file") transfer.append(key, packed.slice(0,packed.size,"application/vnd.buck.csv+gzip"),file.name);
+    else transfer.append(key,value);
+  }
+  return transfer;
+}
+async function api(path, {method = "GET", body, signal, timeout, asBlob = false, archiveCode = "", archiveProtocol = "", owner = sessionId} = {}) {
   if (!base) throw new Error("请在连接设置中填写魔搭创空间的应用地址，或启动本地后端。");
-  const controller = timeout === null ? null : new AbortController();
+  const route = path.split(/[?#]/, 1)[0];
+  const csvPost = method === "POST" && ["/api/datasets", "/api/analyze"].includes(route);
+  if (timeout === undefined && !signal) timeout = csvPost ? CSV_TIMEOUT_MS : 90000;
+  const controller = timeout == null ? null : new AbortController();
+  const forwardAbort = () => controller?.abort(signal.reason);
+  if (signal?.aborted) forwardAbort();
+  else if (controller) signal?.addEventListener("abort", forwardAbort, {once:true});
+  const requestSignal = controller?.signal || signal;
   const timer = controller && setTimeout(() => controller.abort(), timeout);
+  let receivedResponse = false;
   const headers = {"X-Session-ID": owner};
   if (accessToken && path !== "/api/health") headers[appTokenHeader()] = `Bearer ${accessToken}`;
   if (archiveCode) headers["X-Archive-Key"] = archiveCode;
   if (archiveProtocol) headers["X-Archive-Protocol"] = archiveProtocol;
   if (body && !(body instanceof FormData)) headers["Content-Type"] = "application/json";
   try {
+    requestSignal?.throwIfAborted();
+    if (route === "/api/datasets" && body instanceof FormData) {
+      const file = body.get("file");
+      if (!(file instanceof File) || !file.name.toLowerCase().endsWith(".csv")) throw new Error("请上传 .csv 文件。");
+      if (!file.size) throw new Error("文件为空，请从 PLECS 重新导出数据。");
+      if (file.size > 32 * 1024 * 1024) throw new Error("CSV 原文件超过 32 MiB，请缩短导出区间或降低导出采样密度。");
+    }
+    if (gzipCsvBackend === base && method === "POST" && body instanceof FormData &&
+        (path.split("?")[0] === "/api/datasets" || /^\/api\/archive\/conversations\/[^/]+\/files\//.test(path))) {
+      try { body = await prepareCsvTransfer(body, requestSignal); }
+      catch { throw new Error("读取或压缩文件失败，请重新选择可在本机打开的 CSV。"); }
+    }
     const response = await fetch(base.replace(/\/$/, "") + path, {method, headers,
-      body: body instanceof FormData ? body : body ? JSON.stringify(body) : undefined, signal: controller?.signal});
+      body: body instanceof FormData ? body : body ? JSON.stringify(body) : undefined, signal: requestSignal});
+    receivedResponse = true;
     if (response.ok && asBlob) return await response.blob();
-    if (response.status === 204) return {};
+    if (response.status === 204 && !csvPost && route !== "/api/demo") return {};
     let data;
     try {
       data = await response.json();
     } catch (error) {
-      if (!(error instanceof SyntaxError)) throw error;
-      if (response.ok) throw new Error("后端返回的数据格式无效，请重试。");
+      if (requestSignal?.aborted) throw error;
+      if (response.ok) {
+        if (!(error instanceof SyntaxError)) throw error;
+        throw new Error("响应内容与接口格式不符，请检查后端地址或登录状态。");
+      }
       data = {};
     }
-    if (!response.ok) throw Object.assign(new Error(errorText(data)), {status:response.status});
+    if (!response.ok) {
+      const hint = httpErrorHints[response.status] || "服务返回错误，请按 HTTP 状态码检查该接口。";
+      const detail = errorText(data, "");
+      const reason = detail && detail !== hint ? hint + "\n" + detail : hint;
+      throw Object.assign(new Error(`HTTP ${response.status} · ${method} ${path.split(/[?#]/)[0]}\n${reason}`), {status:response.status});
+    }
+    if (method === "POST" && (route === "/api/datasets" || route === "/api/demo") &&
+        !(data?.dataset_id && data.filename && Array.isArray(data.columns) && data.suggested_mapping && Number.isInteger(data.rows))) {
+      throw new Error("响应内容与接口格式不符，请检查后端地址或登录状态。");
+    }
+    if (route === "/api/analyze" && !(data?.current && data.voltage && Array.isArray(data.chart?.time_s)
+        && Array.isArray(data.chart.current_A) && Array.isArray(data.chart.voltage_V))) {
+      throw new Error("响应内容与接口格式不符，请检查后端地址或登录状态。");
+    }
     return data;
   } catch (error) {
+    if (signal?.aborted) throw signal.reason;
     if (controller?.signal.aborted) {
-      const route = path.split(/[?#]/, 1)[0];
       throw new Error(`请求超时（${timeout / 1000} 秒）：${method} ${route}`);
     }
-    if (error instanceof TypeError) throw new Error("无法连接后端。请检查服务地址、启动状态及 CORS_ORIGINS 设置。");
+    if (error instanceof TypeError) {
+      const reason = navigator.onLine === false ? "浏览器处于离线状态，请恢复网络连接后重试。"
+        : receivedResponse ? "服务端响应传输中断，请重试。" : "浏览器未收到 HTTP 响应。请检查网络、后端地址和跨域设置。";
+      throw new Error(`${method} ${route}\n${reason}`);
+    }
     throw error;
-  } finally { clearTimeout(timer); }
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", forwardAbort);
+  }
+}
+function resolvePwmSource(selected, mode, method, mapping) {
+  if (selected !== "auto") return selected;
+  if (mode === "FULL_STAGE") return method === "pann" ? "measured" : "controller";
+  return mapping && !mapping.pwm ? "controller" : "measured";
 }
 function pwmSource() {
-  if ($("fit-mode").value==="FULL_STAGE" && $("pwm-source").value==="auto") return "controller";
-  const selected = $("pwm-source").value;
-  return selected === "auto" ? (state.mapping && !state.mapping.pwm ? "controller" : "measured") : selected;
+  return resolvePwmSource($("pwm-source").value, $("fit-mode").value, $("fit-method").value, state.mapping);
 }
 function prepareControllerDefaults() {
   if ($("fit-mode").value === "FULL_STAGE" || pwmSource() !== "controller") return;
@@ -176,14 +277,18 @@ function prepareControllerDefaults() {
 }
 function controls() {
   const full = $("fit-mode").value === "FULL_STAGE";
-  ui($("pwm-source").querySelector('[value="auto"]'), full ? "自动：使用 PLECS 模型闭环" : "自动：有 PWM 列则使用，否则重建");
   ui($("pwm-source").querySelector('[value="controller"]'), full ? "模型闭环 · RC 补偿与 PWM" : "三列 CSV · 已知控制器重建");
   const jointParasitics = full || $("fit-mode").value === "LC_RL_RC";
   $("full-stage-inputs").hidden=!full;
   const method=$("fit-method");
   method.querySelector('[value="circuit_fit"]').disabled=!full;
-  if(full) method.value="circuit_fit";
-  else if(method.value==="circuit_fit") method.value="weighted_integral";
+  method.querySelector('[value="weighted_integral"]').disabled=full;
+  if(full && method.value==="weighted_integral") method.value="circuit_fit";
+  if(!full && method.value==="circuit_fit") method.value="weighted_integral";
+  const fullPann = full && method.value==="pann";
+  const pannOption=method.querySelector('[value="pann"]');
+  ui(pannOption, pannOption.disabled ? "PANN · 需后端 PyTorch" : full ? "PANN · 完整非理想模型，联合辨识" : "PANN · 物理网络微调");
+  ui($("pwm-source").querySelector('[value="auto"]'), fullPann ? "自动：回放实测门极 PWM" : full ? "自动：使用 PLECS 模型闭环" : "自动：有 PWM 列则使用，否则重建");
   if(jointParasitics && $("include-parasitics").value!=="true") {
     $("include-parasitics").value="true";
     $("controller-confirmed").value="no";
@@ -221,6 +326,7 @@ function controls() {
   document.querySelectorAll(".history-item").forEach(button => button.disabled = waiting);
   $("leave-identification").disabled = waiting;
   $("pann-settings").hidden = $("fit-method").value !== "pann";
+  for (const id of ["pann-state","pann-cycles"]) $(id).closest("label").hidden=fullPann;
   const reconstructed = pwmSource() === "controller";
   $("controller-settings").hidden = !reconstructed || full;
   $("fit-mode").querySelector('[value="LCR"]').disabled = reconstructed;
@@ -244,7 +350,10 @@ function controls() {
   for (const id of ["include-parasitics","inductor-resistance","capacitor-esr","map-time","map-current","map-voltage","map-pwm","time-unit","current-unit","voltage-unit","vin","frequency","fit-mode","fixed-r","fit-method","pann-state","pann-cycles","pann-epochs","start-ms","end-ms","train-fraction","pwm-source","controller-confirmed"]) $(id).disabled = waiting;
   for(const [, , id] of BuckCircuit.parts) $(id).disabled=waiting;
   if(full) {
-    $("fit-method").disabled=true;
+    if(fullPann) {
+      ui($("parasitic-hint"),"完整非理想 PANN：映射实测 PWM，填写负载 R，将 L、C 留空。寄生项留空参与联合估计，填写数值则固定。");
+      if(fullPannInputIssue()) $("identify").disabled=true;
+    }
     if(pwmSource()==="measured" && !state.mapping?.pwm) $("identify").disabled=true;
   }
   renderIdentificationPlan();
@@ -282,10 +391,10 @@ async function connect() {
     state.connected = true;
     $("connection-status").className = "status connected";
     $("connection-status").replaceChildren(document.createElement("i"), window.BuckI18n.node("后端已连接"));
+    gzipCsvBackend = health.csv_upload_gzip === true ? base : null;
     setChatModels(health);
     const pannOption = $("fit-method").querySelector('[value="pann"]');
     pannOption.disabled = !health.pann_available;
-    ui(pannOption, health.pann_available ? "PANN · 物理网络微调" : "PANN · 需后端 PyTorch");
     if (!health.pann_available && $("fit-method").value === "pann") {
       $("fit-method").value = "weighted_integral";
     }
@@ -307,7 +416,18 @@ function mappingFromForm() {
   return {time:$("map-time").value, current:$("map-current").value, voltage:$("map-voltage").value,
     pwm:$("map-pwm").value || null, time_unit:$("time-unit").value, current_unit:$("current-unit").value, voltage_unit:$("voltage-unit").value};
 }
+function fullPannInputIssue() {
+  if ($("fit-mode").value!=="FULL_STAGE" || $("fit-method").value!=="pann") return "";
+  if (pwmSource()!=="measured" || !state.mapping?.pwm) return "完整非理想 PANN 需要映射实际门极 PWM。";
+  if (["stage-l","stage-c"].some(id => $(id).value!=="" || $(id).validity.badInput)) return "完整非理想 PANN 要求将 L 和 C 留空。";
+  return "";
+}
 function readyStatus() {
+  const issue=fullPannInputIssue();
+  if (issue) {
+    ui($("job-status"), issue);
+    return;
+  }
   ui($("job-status"), $("fit-mode").value==="FULL_STAGE" && pwmSource()==="controller" ? "数据就绪 · 可开始辨识" : pwmSource() === "controller"
     ? ($("controller-confirmed").value === "yes" ? "三列数据就绪 · 固定 R 辨识 L/C" : "请确认已知控制电路配置后开始辨识")
     : state.mapping?.pwm ? "数据就绪 · 可开始辨识" : "无 PWM 列：请在基本信息选择已知控制器重建并确认配置，或补充实际 PWM。");
@@ -398,14 +518,20 @@ async function importData(file = null, resolveFile = null) {
   const uploadEpoch=Math.max(activeConversation.file_epoch || 0,readConversation(activeConversation.id)?.file_epoch || 0);
   state.busy = true; controls(); notice();
   ui($("job-status"), "正在读取并检查数据…");
+  const status = $("csv-import-status");
+  status.hidden = false;
+  ui(status,"正在读取并检查数据…");
+  const {signal, timer} = startCsvDeadline();
+  let stage = "读取 CSV 失败";
   try {
-    if (resolveFile) file = await resolveFile();
+    if (resolveFile) file = await waitForImport(resolveFile(signal), signal);
     let uploaded;
+    stage = "上传或解析 CSV 失败";
     if (file) {
-      if (file.size > 32 * 1024 * 1024 || !file.name.toLowerCase().endsWith(".csv")) throw new Error("请选择不超过 32 MB 的 CSV 文件。");
       const form = new FormData(); form.append("file", file);
-      uploaded = await api("/api/datasets", {method:"POST", body:form});
-    } else uploaded = await api("/api/demo", {method:"POST"});
+      status.textContent = `${tr("正在上传 CSV")} · ${file.name} · ${(file.size/1048576).toFixed(2)} MiB`;
+      uploaded = await api("/api/datasets", {method:"POST", body:form, signal});
+    } else uploaded = await api("/api/demo", {method:"POST", signal});
     activeConversation.file_epoch=uploadEpoch;
     state.dataset = uploaded; state.mapping = null; state.summary = null; state.chart = null; state.zoom = null;
     $("chart-container").hidden=true; $("chart-empty").hidden=false;
@@ -413,7 +539,7 @@ async function importData(file = null, resolveFile = null) {
     ui($("stat-points"),"正在读取并检查数据…");
     $("wave-subtitle").textContent=uploaded.filename;
     state.csvFile = null;
-    await archiveCurrentCsv(file);
+    ui(status,"CSV 已接收，正在准备波形…");
     invalidateResult(); fillMappings(uploaded);
     $("controller-confirmed").value = "no";
     $("file-info").hidden = false; $("file-name").textContent = uploaded.filename;
@@ -421,7 +547,10 @@ async function importData(file = null, resolveFile = null) {
     ui($("chat-context"), `已关联：${uploaded.filename}`);
     $("start-ms").value = file ? "" : "0"; $("end-ms").value = file ? "" : "0.8";
     if (!file) { $("vin").value = "28"; $("frequency").value = "100"; }
-    await applyMapping();
+    stage = "保存 CSV 副本失败";
+    await waitForImport(archiveCurrentCsv(file, signal), signal);
+    stage = "CSV 已接收，波形检查失败";
+    await applyMapping(true, signal);
     $("mapping-details").open = Boolean(file);
     if (!file) notice("已加载真实 PLECS Case16A 数据。已将辨识区间设为 0～0.8 ms，避开 1 ms 的负载突变。", true);
     else notice("CSV 已自动加载并显示波形，请核对信号列与单位。", true);
@@ -431,16 +560,17 @@ async function importData(file = null, resolveFile = null) {
       $("mapping-details").open=true;
       ui($("stat-points"), "数据读取或检查未完成");
     }
-    notice(error.message); ui($("job-status"), "数据读取或检查未完成");
-    return {error:error.message};
+    const message = `${stage}\n${error.message}`;
+    notice(message); ui($("job-status"), stage);
+    return {error:message};
   }
-  finally { state.busy = false; $("csv-file").value = ""; persistConversation(); controls(); }
+  finally { clearTimeout(timer); status.hidden = true; state.busy = false; $("csv-file").value = ""; persistConversation(); controls(); }
 }
-async function applyMapping() {
+async function applyMapping(justUploaded = false, signal) {
   if (!state.dataset) return;
-  await ensureDatasetAvailable();
+  if (!justUploaded) await ensureDatasetAvailable();
   const selected = mappingFromForm();
-  const summary = await api("/api/analyze", {method:"POST", body:{dataset_id:state.dataset.dataset_id, mapping:selected}});
+  const summary = await api("/api/analyze", {method:"POST", body:{dataset_id:state.dataset.dataset_id, mapping:selected}, signal});
   const preserveResult = state.result && Object.entries(selected).every(([key,value])=>state.mapping?.[key] === value);
   state.mapping = selected; state.summary = summary; state.chart = summary.chart; state.zoom = null;
   prepareControllerDefaults(); controls();
@@ -464,9 +594,11 @@ async function startFit({fromChat=false,waitForCompletion=false,onSubmitted=null
   if (!state.identificationOpen || !state.mapping || (fromChat ? state.busy || state.syncBusy || state.job : historyLocked()) || resultMatchesCurrent(state.result)) return;
   let submitted=false;
   try {
+    const inputIssue=fullPannInputIssue();
+    if(inputIssue) throw new Error(tr(inputIssue));
     const fitOptions = options();
     if(fromChat){
-      const question=executionSelectionQuestion(executionSelection,[fitOptions.method],[fitOptions.pwm_source],{allowAuto:$('pwm-source').value==='auto'});
+      const question=executionSelectionQuestion(executionSelection,[fitOptions.method],[fitOptions.pwm_source],{mode:fitOptions.mode,allowAuto:$('pwm-source').value==='auto'});
       if(question)throw new Error(question);
       if(fitOptions.pwm_source==='measured'&&!state.mapping.pwm)throw new Error(tr('当前未映射实际 PWM 列，请补齐，或选择并确认控制器重建。'));
     }
@@ -693,7 +825,8 @@ function displayReviewReasons() {
       text=tr("逐轮记录不足，无法完成连续窗口检查；请增加训练轮数或重新辨识。");
     } else if (reason.code==="pann_stability_short") {
       text=`${tr("末段连续稳定次数不足")}: ${reason.value} < ${reason.threshold}`;
-    } else if(reason.code==="weak_circuit_parameters") text=tr("部分器件参数对当前波形不敏感，请查看七参数结果中的标记。");
+    } else if(reason.code==="single_comparable_start") text=tr("仅一组初值达到相近训练误差，尚无法验证 L、C 的多初值一致性。");
+    else if(reason.code==="weak_circuit_parameters") text=tr("部分器件参数对当前波形不敏感，请查看七参数结果中的标记。");
     else text=tr("此项复核原因尚无法显示，请查看计算条件与诊断。");
     const li=document.createElement("li");li.textContent=text;list.append(li);
   }
@@ -744,7 +877,29 @@ function displayResult({preserveZoom=false}={}) {
   $("validation").hidden = false; ui($("rmse-i"), fmt(r.metrics.current_rmse_A) + " A"); ui($("rmse-v"), fmt(r.metrics.voltage_rmse_V*1000) + " mV");
   const driveNote = r.diagnostics.pwm_reconstruction?.status === "complete"
     ? "PWM 重建已完成：仅使用训练段电压与已知控制器生成 0/1 开关信息，再固定 R 辨识所选参数。\n" : "";
-  ui($("result-notes"), `${driveNote}${r.validation_kind}\n${parameterErrorNote()}`);
+  const initialization = r.diagnostics.lc_initialization_used;
+  let seedNote = "";
+  if (initialization === "startup_transient") {
+    seedNote = "L、C 初值来自上电瞬态\n";
+    const [l,c] = r.diagnostics.startup_LC_seed_SI || [];
+    if (Number.isFinite(l) && Number.isFinite(c)) {
+      seedNote += `L = ${fmt(l*1e6,6)} µH, C = ${fmt(c*1e6,6)} µF\n`;
+    }
+  } else if (initialization === "default") {
+    seedNote = "L、C 使用默认初值\n";
+  } else if (r.diagnostics.initialization_used) {
+    const labels = {startup_transient:"单项辨识初值来自上电瞬态",default:"单项辨识使用默认初值",resonance:"单项辨识使用谐振初值"};
+    if (labels[r.diagnostics.initialization_used]) seedNote = labels[r.diagnostics.initialization_used] + "\n";
+  }
+  const starts=r.diagnostics.multistart;
+  if(starts && Array.isArray(starts.trials)){
+    seedNote+=`${tr("达到相近训练误差的初值组数")} ${starts.comparable_starts} / ${starts.distinct_starts ?? starts.trials.length}\n`;
+    const span=starts.lc_span_pct;
+    if(Number.isFinite(span?.L_H) && Number.isFinite(span?.C_F)){
+      seedNote+=`${tr("近优解的参数极差 / 均值")} · L ${fmt(span.L_H,4)}% · C ${fmt(span.C_F,4)}%\n`;
+    }
+  }
+  ui($("result-notes"), `${seedNote}${driveNote}${r.validation_kind}\n${parameterErrorNote()}`);
   $("diagnostics").hidden = false;
   displayDiagnostics();
   $("ask-error").disabled = false; $("download-report").disabled = false;
@@ -839,6 +994,7 @@ function selectedDiagnosticReference(){
   return diagnosticReference?.owner===sessionId && diagnosticReference.resultId===state.resultId && diagnosticReference.base===base ? diagnosticReference : null;
 }
 function refreshDiagnosticReference(){
+  $("choose-diagnostic-reference").closest("details").hidden=state.result?.options?.mode==="FULL_STAGE";
   const ref=selectedDiagnosticReference();
   $("diagnostic-reference-file").disabled=!state.result;
   $("choose-diagnostic-reference").disabled=!state.result;
@@ -934,7 +1090,10 @@ function decorateResponse(article, response) {
       article.querySelector(".message-label").after(task);
     }
     if (response.tool_calls?.length) {
-      const log = document.createElement("div"); log.className = "message-tools";
+      const log = document.createElement("details"); log.className = "message-tools tool-execution-log";
+      const summary = document.createElement("summary");
+      ui(summary, "工具执行记录");
+      log.append(summary);
       response.tool_calls.forEach((t,index) => {
         if(index)log.append("\n");
         const row=document.createElement('div');
@@ -1005,7 +1164,7 @@ async function applyIdentificationAction(action, context) {
   const staged=await prepareConfigurationExtras(action,context);
   const selectedSource=changes.pwm_source||$('pwm-source').value;
   const targetMapping=staged.mapping||state.mapping;
-  const targetSource=selectedSource==='auto'?((changes.mode||$('fit-mode').value)==='FULL_STAGE'||(targetMapping&&!targetMapping.pwm)?'controller':'measured'):selectedSource;
+  const targetSource=resolvePwmSource(selectedSource,changes.mode||$('fit-mode').value,changes.method||$('fit-method').value,targetMapping);
   const loadOnly=staged.dataset && !Object.keys(changes).length && !action.start_after_apply;
   if(!loadOnly && targetSource==='controller'&&(changes.mode||$('fit-mode').value)==='LCR')return tr('重建 PWM 需要固定负载 R，可选择 LC 或 LC_RL_RC 模式，本次未修改设置。');
   // Mark before applying; replaying stored replies/retrying the same response cannot run twice.
@@ -1020,7 +1179,7 @@ async function applyIdentificationAction(action, context) {
   controls();persistConversation();
   const prefix=tr(applied.length ? "辨识设置已应用。" : "参数辨识面板已打开。")+(applied.length ? ` ${applied.join(" · ")}。` : "");
   if(action.start_after_apply || action.request_selection){
-    const question=executionSelectionQuestion(action.execution_selection,[$('fit-method').value],[pwmSource()],{allowAuto:$('pwm-source').value==='auto'});
+    const question=executionSelectionQuestion(action.execution_selection,[$('fit-method').value],[pwmSource()],{mode:$('fit-mode').value,allowAuto:$('pwm-source').value==='auto'});
     if(question)return prefix+'\n\n'+question;
   }
   if (!action.start_after_apply){
@@ -1038,6 +1197,8 @@ async function applyIdentificationAction(action, context) {
     pendingConfigurationStart={fingerprint:configurationFingerprint()};
     $("controller-settings").hidden=false;return prefix+' '+tr('请核对并确认：当前电路接线与控制图一致，参数也与当前设置一致吗？回复“确认”后继续本次辨识；确认前未启动实验。');
   }
+  const inputIssue=fullPannInputIssue();
+  if(inputIssue)return prefix+" "+tr(inputIssue);
   if (pwmSource()==="measured" && !state.mapping.pwm)return prefix+" "+tr("请映射实际 PWM 列，或手动选择并确认控制器重建；本次未启动实验。");
   if (resultMatchesCurrent(state.result))return prefix+" "+tr("当前配置已有完成结果，未重复启动实验。");
   const started=await startFit({fromChat:true,executionSelection:action.execution_selection});
@@ -1114,7 +1275,7 @@ async function sendMessage(value, {analysisRequest=false}={}) {
         : state.mapping ? state.dataset?.dataset_id : null,mapping:analysisMapping,
       saved_result:savedResult || undefined,
       options:fitOptions,result_id:fitOptions ? state.resultId : null,
-      enable_diagnostic_controls:analyzeResult,
+      enable_diagnostic_controls:analyzeResult && state.result?.options?.mode!=="FULL_STAGE",
       diagnostic_reference:analyzeResult && selectedDiagnosticReference() && $("diagnostic-reference-confirm").checked ? {dataset_id:diagnosticReference.dataset_id,result_id:state.resultId,confirmed_same_experiment:true} : undefined,
       ground_truth:comparison ? {result_id:state.resultId,...comparison.ground_truth} : undefined,
       conversation_messages:corpus,
@@ -1356,9 +1517,10 @@ function reportFilename(result, date = new Date()) {
     : result.diagnostics?.pwm_reconstruction?.status === "complete" || opts.pwm_source === "controller" ? "rebuilt"
     : opts.pwm_source === "measured" || result.diagnostics?.drive_source === "measured PWM" ? "measured" : "pwmNA";
   const method = {circuit_fit:"CircuitFit",pann:"PANN",weighted_integral:"WIntegral",integral:"Integral"}[result.method || opts.method] || "methodNA";
-  const window = method !== "PANN" ? "NA" : opts.pann_window_cycles === 0 ? "auto"
+  const window = method !== "PANN" ? "NA" : opts.mode === "FULL_STAGE" ? "powerup" : opts.pann_window_cycles === 0 ? "auto"
     : [1,2,3].includes(opts.pann_window_cycles) ? `${opts.pann_window_cycles}cycle` : "windowNA";
-  return `${day}_${condition}_${noise}_${seed === undefined ? "seedNA" : "s"+Number(seed)}_${drive}_${method}_${window}.json`;
+  const epochs = window==="powerup" && Number.isInteger(opts.epochs) ? `_${opts.epochs}epochs` : "";
+  return `${day}_${condition}_${noise}_${seed === undefined ? "seedNA" : "s"+Number(seed)}_${drive}_${method}_${window}${epochs}.json`;
 }
 function downloadReport() {
   void exportReports();
@@ -1380,6 +1542,7 @@ $("dropzone").ondrop = event => {event.preventDefault();$("dropzone").classList.
 $("apply-mapping").onclick = async()=>{state.busy=true;controls();try{await applyMapping();notice("列映射已应用。",true);}catch(e){notice(e.message);}finally{state.busy=false;persistConversation();controls();}};
 for(const id of ["map-time","map-current","map-voltage","map-pwm","time-unit","current-unit","voltage-unit"]) $(id).onchange=()=>{state.mapping=null;invalidateResult();ui($("job-status"), "映射已更改，请点击应用并检查数据");controls();};
 for(const id of ["vin","frequency","fit-mode","fixed-r","fit-method","pann-state","pann-cycles","pann-epochs","start-ms","end-ms","train-fraction"]) $(id).oninput=()=>{
+  if(id==="fit-mode" && $("fit-mode").value==="FULL_STAGE") $("fit-method").value="circuit_fit";
   if(["vin","frequency","fixed-r"].includes(id) && pwmSource()==="controller") $("controller-confirmed").value="no";
   $("fixed-r-label").hidden=$("fit-mode").value==="LCR";ui($("train-label"), $("train-fraction").value+"%");controls();
   if(state.mapping)readyStatus();
@@ -1387,10 +1550,12 @@ for(const id of ["vin","frequency","fit-mode","fixed-r","fit-method","pann-state
 };
 for(const id of ["include-parasitics",...BuckCircuit.parts.map(p=>p[2])]) $(id).addEventListener("input",()=>{
   if(id==="include-parasitics") {
-    if($(id).value==="true") $("fit-mode").value="FULL_STAGE";
+    if($(id).value==="true") { $("fit-mode").value="FULL_STAGE"; $("fit-method").value="circuit_fit"; }
     else if(["FULL_STAGE","LC_RL_RC"].includes($("fit-mode").value)) $("fit-mode").value="LC";
   }
-  $("controller-confirmed").value="no";controls();BuckCircuit.render(true);persistConversation();
+  $("controller-confirmed").value="no";controls();BuckCircuit.render(true);
+  if(state.mapping)readyStatus();
+  persistConversation();
 });
 $("pwm-source").onchange=()=>{
   prepareControllerDefaults();

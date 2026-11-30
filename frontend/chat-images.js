@@ -135,13 +135,18 @@ const manualStages={
   reuse:[4,"核对已入库的手册"], save:[4,"写入共享知识库"]
 };
 function manualKey(){return activeConversation && JSON.stringify([base,conversationPrefix,activeConversation.id]);}
+function saveManualJobToken(key,job){
+  if(!job.id)return;
+  const token={id:job.id,filename:job.filename,dismissed:job.dismissed===true};
+  try{sessionStorage.setItem("manual-job:"+key,JSON.stringify(token));}catch{/* optional reload recovery */}
+}
 function manualStepText(step){
   const stage=manualStages[step.stage];
   return [stage?stage[0]+"/4":"",stage?tr(stage[1]):step.stage,step.page?"PDF p. "+step.page:"",step.detail].filter(Boolean).join(" · ");
 }
 function renderManualJob(){
   const job=manualJobs.get(manualKey()), panel=$("manual-progress");
-  panel.hidden=!job;
+  panel.hidden=!job || job.dismissed===true;
   $("chat-attachment-choice").querySelector('option[value="manual"]').disabled=job?.status==="processing";
   if(!job)return;
   $("manual-filename").textContent=job.filename || "";
@@ -192,7 +197,7 @@ function restoreManualJob(){
       // Earlier versions stored just the job ID.
       const token=saved?.startsWith("{") ? JSON.parse(saved) : {id:saved};
       if(typeof token?.id==="string" && token.id){
-        job={id:token.id,filename:typeof token.filename==="string"?token.filename:"",owner:activeConversation.id,status:"processing"};
+        job={id:token.id,filename:typeof token.filename==="string"?token.filename:"",dismissed:token.dismissed===true,owner:activeConversation.id,status:"processing"};
         manualJobs.set(key,job);
       }
     }catch{/* storage may be unavailable or incomplete */}
@@ -217,7 +222,7 @@ async function importManual(file){
     const form=new FormData();form.append("file",file);
     const reply=await api("/api/manuals/import",{method:"POST",body:form,owner:job.owner});
     job.id=reply.job_id;
-    try{sessionStorage.setItem("manual-job:"+key,JSON.stringify({id:job.id,filename:job.filename}));}catch{/* optional reload recovery */}
+    saveManualJobToken(key,job);
     await watchManualJob(key,job);
   }catch(error){
     Object.assign(job,{status:"failed",error:error.message});
@@ -225,6 +230,15 @@ async function importManual(file){
   }
 }
 function setupChatImages(){
+  $("manual-close").onclick=event=>{
+    event.preventDefault();
+    const key=manualKey(),job=manualJobs.get(key);
+    if(!job)return;
+    job.dismissed=true;
+    saveManualJobToken(key,job);
+    renderManualJob();
+    $("chat-attachment-choice").focus();
+  };
   $("manual-reconnect").onclick=restoreManualJob;
   document.addEventListener("buck-language-change",renderManualJob);
   $("manual-file").onchange=event=>{

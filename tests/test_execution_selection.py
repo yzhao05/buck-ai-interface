@@ -122,3 +122,12 @@ def test_direct_tool_cannot_bypass_selection_and_read_only_tools_remain_availabl
     monkeypatch.setattr(harness_runtime,'run',agent)
     result=asyncio.run(chat.answer(ChatRequest(message='开始',identification_enabled=True,options=FitOptions(method='weighted_integral')),invoke))
     assert result['job_id']=='started' and calls==['start_identification']
+
+def test_full_pann_selection_requests_only_supported_method_and_gate():
+    from backend.execution_selection import require_execution_selection
+    with pytest.raises(ValueError) as error:
+        require_execution_selection(None, ["pann"], ["measured"], mode="FULL_STAGE")
+    assert "完整非理想 PANN" in str(error.value)
+    assert "实测门极 PWM" in str(error.value)
+    assert "控制器重建" not in str(error.value)
+    assert "加权积分" not in str(error.value)

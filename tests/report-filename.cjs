@@ -11,6 +11,10 @@ assert.equal(fn({...base,filename:'PLECS · Case16A.csv'},date),'1023_A_noiseNA_
 assert.equal(fn({...base,filename:'Case10A_3pct_s12.csv',method:'integral'},date),'1023_A_3pct_s12_rebuilt_Integral_NA.json');
 assert.equal(fn({...base,filename:'custom.csv',options:{}},date),'1023_custom_noiseNA_seedNA_pwmNA_PANN_windowNA.json');
 const unsafe=fn({...base,filename:'../数据:<报告>?"*.csv'},date);
+for(const epochs of [200,300]){
+  const full={...base,options:{mode:'FULL_STAGE',pwm_source:'measured',epochs}};
+  assert.equal(fn(full,date),`1023_A_3pct_s12_measured_PANN_powerup_${epochs}epochs.json`);
+}
 assert(!/[<>:"/\\|?*]/.test(unsafe));
 assert.equal(fn(base,new Date(2026,0,2,0,1)),'0102_A_3pct_s12_rebuilt_PANN_auto.json');
 console.log('PASS: example, A/B, noise/seed labels, clean/unknown, actual result options, manual/auto windows, local date and safe filenames.');

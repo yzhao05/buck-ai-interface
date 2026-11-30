@@ -145,7 +145,7 @@ async function continueIdentificationPlan(){
     // confirmation or validating a different configuration.
     if((plan.inputs || plan.done.length || plan.jobId) && !planInputsMatch(plan.inputs))throw new Error("计划的数据或参数已更改。请恢复原设置，或取消计划后重新发出指令。");
     const c=plan.changes;
-    if((c.mode || $('fit-mode').value)==='FULL_STAGE')throw new Error(tr('七参数模式仅支持单次开关电路波形拟合。运行两种方法前请明确选择简化模型。'));
+    if((c.mode || $('fit-mode').value)==='FULL_STAGE')throw new Error(tr('七参数模式不支持加权积分与 PANN 的批量对照。运行两种方法前请明确选择简化模型。'));
     if(!plan.done.length && !plan.jobId && !plan.settingsApplied){
       if(!validConfigurationChanges(c)||plan.assets?.result_id||Object.keys(plan.analysis||{}).length)throw new Error('配置操作格式无效。');
       const context={fingerprint:configurationFingerprint()};

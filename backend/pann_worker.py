@@ -10,9 +10,18 @@ from .pann_adapter import refine
 
 def main():
     data = json.load(sys.stdin)
-    parameters, diagnostics = refine(np.asarray(data["train"]), np.asarray(data["initial"]), SimpleNamespace(**data["options"]))
+    if "full_stage" in data:
+        from .pann_full_stage import train_model
+        parameters, diagnostics = train_model(**data["full_stage"])
+    else:
+        parameters, diagnostics = refine(np.asarray(data["train"]), np.asarray(data["initial"]), SimpleNamespace(**data["options"]))
     print(json.dumps({"parameters": parameters.tolist(), "diagnostics": diagnostics}, ensure_ascii=True))
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except ValueError as exc:
+        # Preserve validation and numerical errors across the local JSON bridge.
+        print(json.dumps({"training_error": str(exc)}, ensure_ascii=True))
+        sys.exit(2)

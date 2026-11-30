@@ -36,6 +36,8 @@ def run_controls(data, source, *, result_id, source_id, reference=None):
     if data.sha256 != source.get('file_sha256'):
         raise ValueError('对照 CSV 与实验校验值不一致，未执行。')
     options = FitOptions.model_validate(source['options'])
+    if options.mode == 'FULL_STAGE':
+        raise ValueError('完整功率级使用模型上电初态，两状态窗口初值交换不适用。')
     mapping = Mapping.model_validate(source['mapping'])
     if source.get('method') != 'pann':
         raise ValueError('缺少匹配的已完成 PANN 结果，不能进行参数与初值交换。')

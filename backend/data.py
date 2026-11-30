@@ -12,6 +12,7 @@ import pandas as pd
 from .schemas import Mapping
 
 MAX_BYTES = 32 * 1024 * 1024
+CSV_TOO_LARGE = "CSV 原文件超过 32 MiB，请缩短导出区间或降低导出采样密度。"
 
 
 @dataclass
@@ -22,8 +23,10 @@ class Dataset:
 
 
 def read_csv(raw: bytes, name: str) -> Dataset:
-    if not raw or len(raw) > MAX_BYTES:
-        raise ValueError("CSV 必须非空且不超过 32 MiB。")
+    if not raw:
+        raise ValueError("文件为空，请从 PLECS 重新导出数据。")
+    if len(raw) > MAX_BYTES:
+        raise ValueError(CSV_TOO_LARGE)
     if b"\x00" in raw:
         raise ValueError("请导出 UTF-8 / GB18030 文本 CSV，不支持二进制或 UTF-16 文件。")
     # Validate incrementally: never retain a decoded copy of the entire file.
@@ -40,11 +43,24 @@ def read_csv(raw: bytes, name: str) -> Dataset:
         delimiter = csv.Sniffer().sniff(sample, delimiters=",;\t").delimiter
     except csv.Error:
         delimiter = ","
-    with io.TextIOWrapper(io.BytesIO(raw), encoding=encoding, newline='') as stream:
-        first = next(csv.reader(stream, delimiter=delimiter), [])
-    if len(first) < 3 or len(first) > 32 or len(first) != len(set(first)):
-        raise ValueError("首行需要 3～32 个不重复的列名（至少时间、电流、电压）。")
-    frame = pd.read_csv(io.BytesIO(raw), encoding=encoding, sep=delimiter)
+    try:
+        with io.TextIOWrapper(io.BytesIO(raw), encoding=encoding, newline='') as stream:
+            first = next(csv.reader(stream, delimiter=delimiter, strict=True), [])
+    except csv.Error as exc:
+        raise ValueError("CSV 行格式无效，请检查分隔符、引号及每行的列数。") from exc
+    if not 3 <= len(first) <= 32:
+        raise ValueError("CSV 表头列数应为 3～32，请检查首行和分隔符。")
+    if any(not column.strip() for column in first):
+        raise ValueError("CSV 表头含空列名，请给每列命名。")
+    if len(first) != len(set(first)):
+        raise ValueError("CSV 表头存在重复列名，请为每列使用不同名称。")
+    try:
+        frame = pd.read_csv(io.BytesIO(raw), encoding=encoding, sep=delimiter)
+    except pd.errors.ParserError as exc:
+        raise ValueError("CSV 行格式无效，请检查分隔符、引号及每行的列数。") from exc
+    # More values than headers can make pandas consume the leading signal(s) as an index.
+    if not isinstance(frame.index, pd.RangeIndex):
+        raise ValueError("CSV 行格式无效，请检查分隔符、引号及每行的列数。")
     if len(frame) < 30:
         raise ValueError("CSV 至少需要 30 行数据。")
     return Dataset(name[:150], frame, hashlib.sha256(raw).hexdigest())

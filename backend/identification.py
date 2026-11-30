@@ -286,19 +286,24 @@ def identify(dataset: Dataset, mapping: Mapping, options: FitOptions, *, progres
             raise PWMQualityError(reconstruction)
     stage("initialization")
     negative_tolerance = max(0.02 * np.ptp(train[:, 1]), 1e-5)
-    if options.method in ("weighted_integral", "pann"):
+    if not full and options.method in ("weighted_integral", "pann"):
         from .pann_adapter import measurement_noise_std
         negative_tolerance = max(negative_tolerance, 5 * measurement_noise_std(train)[0])
     if not full and (np.min(train[:, 1]) < -negative_tolerance or np.mean(train[:, 1]) < 0):
         raise ValueError("检测到明显负电流：当前模型是非同步 Buck，请检查信号方向或使用适配模型。")
-    if options.method == "pann" and np.any(train[:, 1] < 0):
+    if not full and options.method == "pann" and np.any(train[:, 1] < 0):
         notes.append("保留训练测量中的负向噪声；窗口初值联合估计时约束非负，训练目标不截断。局部噪声估计不能证明信号方向正确。")
     if full:
         from .full_stage import PARTS, fit, predict
         train_history = None if history is None else tuple(v[history[0] <= train[-1, 0]] for v in history)
-        parts, diagnostics = fit(train, options, train_history)
+        if options.method == "pann":
+            from .pann_full_stage import fit as fit_pann
+            stage("pann_training")
+            parts, diagnostics = fit_pann(train, options, train_history)
+        else:
+            parts, diagnostics = fit(train, options, train_history)
         parameters = dict(zip((part[0] for part in PARTS), map(float, parts)))
-        parameters.update(dict.fromkeys(diagnostics["unobservable_parameters"]))
+        parameters.update(dict.fromkeys(diagnostics.get("unobservable_parameters", [])))
         parameters["R_ohm"] = options.resistance_ohm
         weak = diagnostics.get("weak_parameters", [])
         if weak:
@@ -311,7 +316,7 @@ def identify(dataset: Dataset, mapping: Mapping, options: FitOptions, *, progres
         diagnostics["method"] = "抗噪加权积分辨识（端点零权重，2/5/10周期窗口，无PANN微调）"
         initial_state = np.maximum(a[0, 1:3], 0).tolist()
         notes.append("直接采用加权积分参数，不进行 PANN 微调。连续验证从首个测量状态的非负投影出发，后段不重置；波形误差仍可能受初始测量噪声影响。")
-    if options.method == "pann":
+    if options.method == "pann" and not full:
         stage("pann_training")
         from .pann_adapter import refine
         params, training = refine(train, params, options)
@@ -352,7 +357,7 @@ def identify(dataset: Dataset, mapping: Mapping, options: FitOptions, *, progres
             "uses_heldout_measurements": False,
         }
     elif full:
-        predicted = predict(a[:,0], history, options, parts)
+        predicted = predict(a[:,0], history, options, parts, step_s=diagnostics["fixed_step_s"])
         diagnostics["rollout_initial_state_source"] = "PLECS power-up state propagated to window start"
         diagnostics["rollout_initial_state_A_V"] = predicted[0].tolist()
     else:
@@ -379,6 +384,8 @@ def identify(dataset: Dataset, mapping: Mapping, options: FitOptions, *, progres
     reasons = review_reasons(metrics, diagnostics, options.method)
     if full and diagnostics.get("weak_parameters"):
         reasons.append({"code":"weak_circuit_parameters"})
+    if diagnostics.get("multistart", {}).get("comparable_starts") == 1:
+        reasons.append({"code":"single_comparable_start"})
     quality = "需复核" if reasons else "模型内拟合一致"
     if any(reason["code"] in ("current_nrmse", "voltage_nrmse", "parameter_at_bound", "condition_number") for reason in reasons):
         notes.append("留出误差或可辨识性检查未通过经验阈值；检查负载突变、PWM 对齐、初始状态及模型遗漏。")
@@ -400,6 +407,12 @@ def identify(dataset: Dataset, mapping: Mapping, options: FitOptions, *, progres
         diagnostics["parasitics"] = {"inductor_resistance_ohm": rl, "capacitor_esr_ohm": rc,
             "voltage_measurement": "output_terminal_vo", "estimated": dict(zip(("rL_ohm", "rC_ohm"), estimated_resistances(options)))}
         notes = [n.replace("已知 ESR 与绕组电阻", "ESR 与绕组电阻（按各项设置固定或估计）") for n in notes]
+    if reconstructed or closed_stage:
+        validation_kind = "同一记录后段留出；已知控制器自主闭环预测，不使用留出电压或实测 PWM 驱动，不是独立工况验证。"
+    elif full:
+        validation_kind = "从模型上电初态回放实测 PWM，使用同一记录后段验证；验证期间连续预测绕组电流和输出端电压。"
+    else:
+        validation_kind = "同一记录后段留出；从区间起点连续仿真，后段无测量状态重置，输入使用实测 PWM。不是自主闭环或独立工况验证。"
     return {"parameters": parameters if full else dict(zip(PARAMETER_KEYS, map(float, params))),
             "R_estimated": options.mode == "LCR", "method": options.method, "quality": quality, "review_reasons": reasons,
             "assessment": assess_result(metrics, diagnostics, options.method),
@@ -407,7 +420,7 @@ def identify(dataset: Dataset, mapping: Mapping, options: FitOptions, *, progres
             "measurement_diagnostics": measurement_diagnostics,
             "options": options.model_dump(), "mapping": mapping.model_dump(),
             "train_start_s": float(a[0, 0]), "train_end_s": float(a[split, 0]), "validation_end_s": float(a[-1, 0]),
-            "validation_kind": "同一记录后段留出；已知控制器自主闭环预测，不使用留出电压或实测 PWM 驱动，不是独立工况验证。" if reconstructed or closed_stage else "同一记录后段留出；从区间起点连续仿真，后段无测量状态重置，输入使用实测 PWM。不是自主闭环或独立工况验证。",
+            "validation_kind": validation_kind,
             "parameter_error": None, "parameter_error_note": "未提供真值，不能计算参数真实误差；波形误差不等于参数误差。",
             "warnings": list(dict.fromkeys(notes)), "chart": chart_data(a, predicted),
             "file_sha256": dataset.sha256, "filename": dataset.name,

@@ -23,7 +23,8 @@ def assess_training(history, selected, best_loss, mode, *, parameter_keys=None):
     losses = np.array([h["loss"] for h in history], dtype=float)
     values = np.array([[h[k] for k in keys] for h in history], dtype=float)
     all_keys = ("L_H", "C_F", "R_ohm", "rL_ohm", "rC_ohm")
-    chosen = np.asarray(selected, dtype=float)[[all_keys.index(k) for k in keys]]
+    chosen = (np.array([selected[k] for k in keys]) if isinstance(selected, dict) else
+              np.asarray(selected, dtype=float)[[all_keys.index(k) for k in keys]])
     if (epochs[0] != 0 or not np.all(np.diff(epochs) == 1)
             or not np.isfinite(losses).all() or np.any(losses < 0)
             or not np.isfinite(values).all() or np.any(values <= 0)

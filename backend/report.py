@@ -103,8 +103,8 @@ class TrainingAssessment(Snapshot):
     end_epoch: int | None = None
     loss_span_pct: Number | None = None
     loss_change_pct: Number | None = None
-    parameter_span_pct: dict[Annotated[str, Field(max_length=16)], Number] = Field(default_factory=dict, max_length=5)
-    selected_parameter_gap_pct: dict[Annotated[str, Field(max_length=16)], Number] = Field(default_factory=dict, max_length=5)
+    parameter_span_pct: dict[Annotated[str, Field(max_length=16)], Number] = Field(default_factory=dict, max_length=7)
+    selected_parameter_gap_pct: dict[Annotated[str, Field(max_length=16)], Number] = Field(default_factory=dict, max_length=7)
     selected_loss_gap_pct: Number | None = None
     previous_start_epoch: int | None = None
     previous_end_epoch: int | None = None
@@ -323,8 +323,8 @@ def build_pdf(request: ReportRequest) -> bytes:
         section("PANN 配置", "PANN settings")
         window = r.options.pann_window_cycles
         table([(t("请求训练轮数", "Requested epochs"), str(r.options.epochs) if r.options.epochs is not None else "-"),
-               (t("窗口周期数", "Window cycles"), t("自动选择", "Automatic") if window == 0 else str(window) if window is not None else "-"),
-               (t("初始状态", "Initial state"), {"joint": t("联合优化", "Joint optimization"), "measured": t("测量值", "Measured")}.get(r.options.pann_initial_state, "-"))])
+               (t("窗口周期数", "Window cycles"), t("连续轨迹", "Continuous trajectory") if r.options.mode == "FULL_STAGE" else t("自动选择", "Automatic") if window == 0 else str(window) if window is not None else "-"),
+               (t("初始状态", "Initial state"), t("模型上电初态", "Model power-up state") if r.options.mode == "FULL_STAGE" else {"joint": t("联合优化", "Joint optimization"), "measured": t("测量值", "Measured")}.get(r.options.pann_initial_state, "-"))])
     section("06  分项判断", "06  Separate assessments")
     waveform = all(v is not None and v <= 5 for v in (r.metrics.current_nrmse_pct, r.metrics.voltage_nrmse_pct))
     training = r.assessment.training if r.assessment else TrainingAssessment(status="insufficient_history" if r.method == "pann" else "not_applicable")
@@ -412,6 +412,9 @@ def reason_text(reason: Reason, zh: bool) -> tuple[str, str]:
         return (t("参数辨识条件数", "Identification condition number") + f": {n(reason.value)} > {n(reason.threshold)}.",
                 t("选择包含充分动态变化的恒定负载区间，检查采样与噪声，并对照不同窗口的结果。",
                   "Select a constant-load interval with sufficient dynamics. Check sampling and noise; compare window settings."))
+    if reason.code == "single_comparable_start":
+        return (t("仅一组初值达到相近训练误差。", "Only one start attained comparable training error."),
+                t("换工况或增加开关边沿观测，再检查 L、C 的一致性。","Check L and C with another operating condition or better switching-edge coverage."))
     if reason.code == "weak_circuit_parameters":
         return (t("部分器件参数受当前波形约束较弱。","Some parameters are weakly constrained by the waveforms."),
                 t("核对采样带宽，或固定已知的器件值。","Check sampling bandwidth or fix independently known values."))

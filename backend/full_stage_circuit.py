@@ -7,6 +7,7 @@ import numpy as np
 from .controller import PROFILE, quantities
 
 STEP = 2e-9
+TICK_TOLERANCE = 1e-6  # In ticks, allowing decimal CSV parsing roundoff.
 BLOCK = 128
 CHANNEL, FREEWHEEL, OPEN, BODY = range(4)
 
@@ -26,7 +27,7 @@ def feedback(profile):
     return coeff
 
 
-def transitions(parts, vin, load, profile):
+def transitions(parts, vin, load, profile, step_s=STEP):
     L, rl, cw, c, rc, esl, ron = parts
     if L == rl == 0:
         cw = 0.  # The winding short bypasses its parallel capacitor.
@@ -65,7 +66,7 @@ def transitions(parts, vin, load, profile):
                 eq[6,-1] -= vin
         F = np.zeros((8,8))
         F[:7] = eq
-        z = np.linalg.solve(M-STEP*F, M)
+        z = np.linalg.solve(M-step_s*F, M)
         # Set Z=(I-hA)^-1 and multiply numerator/denominator by Z^3.
         d = z-eye
         z2, d2 = z@z, d@d
@@ -90,25 +91,25 @@ def transitions(parts, vin, load, profile):
         try:
             projections.append(np.linalg.solve(lhs,rhs))
         except np.linalg.LinAlgError:
-            projections.append(np.linalg.solve(M-STEP*1e-5*F,M))
+            projections.append(np.linalg.solve(M-step_s*1e-5*F,M))
     return maps, projections, current, amp
 
 
-def simulate(t, gate, vin, load, parts, frequency, profile=PROFILE, gate_times=None):
+def simulate(t, gate, vin, load, parts, frequency, profile=PROFILE, gate_times=None, *, step_s=STEP):
     """Start at model power-up; sample the completed internal ticks at CSV times."""
-    last = int(np.floor(t[-1]/STEP+1e-7))
-    if t[0] < -STEP/2 or t[-1]*frequency > 3000+1e-8:
+    last = int(np.floor(t[-1]/step_s+TICK_TOLERANCE))
+    if t[0] < -step_s/2 or t[-1]*frequency > 3000+1e-8:
         raise ValueError("七参数模型从上电时刻积分，请核对时间原点或缩短记录。")
-    samples = np.maximum(0,np.floor(t/STEP+1e-7).astype(int))
-    maps, proj, current, amp = transitions(parts, vin, load, profile)
+    samples = np.maximum(0,np.floor(t/step_s+TICK_TOLERANCE).astype(int))
+    maps, proj, current, amp = transitions(parts, vin, load, profile, step_s)
     # Fixed model initial conditions, including polarity at both capacitors.
     state = np.array([0.,12.,0.,12.,*profile["initial_C2_C3_V"],0.,1.])
     if gate is not None:
         gt = t if gate_times is None else gate_times
-        if abs(gt[0]) > STEP/2:
+        if abs(gt[0]) > step_s/2:
             raise ValueError("实测 PWM 回放需要从上电时刻开始的 PWM 记录。")
         edges = np.flatnonzero(np.diff(gate)!=0)+1
-        edge_ticks = np.ceil(gt[edges]/STEP-1e-7).astype(int)
+        edge_ticks = np.ceil(gt[edges]/step_s-TICK_TOLERANCE).astype(int)
         levels = np.r_[gate[0],gate[edges]].astype(bool)
     phase = profile["carrier_phase_at_t0"]
     gain = profile["pwm_gain"]
@@ -117,7 +118,7 @@ def simulate(t, gate, vin, load, parts, frequency, profile=PROFILE, gate_times=N
         if gate is not None:
             return levels[np.searchsorted(edge_ticks,ticks,side="right")]
         duty = np.clip(gain*(states@amp), low, high)
-        carrier = np.remainder(ticks*(STEP*frequency)+phase+1e-14,1.)
+        carrier = np.remainder(ticks*(step_s*frequency)+phase+1e-14,1.)
         return carrier < duty
     def allowed(mode, states, on):
         sw = states[...,1]+states[...,6]

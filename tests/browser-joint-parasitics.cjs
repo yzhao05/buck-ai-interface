@@ -66,6 +66,27 @@ require('node:child_process').execFileSync('.venv/Scripts/python.exe',['-c',
   assert.equal(await page.locator('#fit-method').inputValue(),'circuit_fit');
   await page.locator('#pwm-source').selectOption('auto');
   assert.equal(await page.evaluate(()=>pwmSource()),'controller');
+  if(!await page.locator('#fit-method option[value="pann"]').isDisabled()){
+   await page.locator('#fit-method').selectOption('pann');
+   for(const id of await page.evaluate(()=>BuckCircuit.parts.map(p=>p[2])))await page.locator('#'+id).fill('');
+   assert.equal(await page.evaluate(()=>pwmSource()),'measured');
+   assert(await page.locator('#identify').isEnabled());
+   const selection=await page.evaluate(()=>executionSelectionQuestion(null,['pann'],['measured'],{mode:'FULL_STAGE'}));
+   assert.match(selection,/full nonideal PANN/);
+   assert.match(selection,/measured T1 gate PWM/);
+   assert.doesNotMatch(selection,/weighted integral|controller reconstruction/i);
+   await page.locator('#stage-l').fill('52');
+   assert(await page.locator('#identify').isDisabled());
+   assert.match(await page.locator('#job-status').innerText(),/Leave L and C blank/);
+   await page.locator('#stage-l').fill('');
+   await page.locator('#capacitor-esr').fill('0');
+   assert(await page.locator('#identify').isEnabled());
+   await page.locator('#pwm-source').selectOption('controller');
+   assert(await page.locator('#identify').isDisabled());
+   assert.match(await page.evaluate(()=>identificationReviewFeedback()),/requires the measured gate PWM/);
+   await page.locator('#pwm-source').selectOption('auto');
+   await page.locator('#fit-method').selectOption('circuit_fit');
+  }
   await page.locator('#edit-circuit').click();
   await page.locator('#circuit-reference_V').fill('4.9');
   await page.locator('#save-circuit').click();

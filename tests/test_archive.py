@@ -104,6 +104,10 @@ def test_file_integrity_clear_generation_and_missing_replica(client):
     file_url=url+"/files/"+sha
     assert client.post(file_url+"?epoch=0",files={"file":("test.csv",raw)}).status_code==200
     assert client.get(file_url).content==raw
+    import gzip
+    compressed = ("test.csv", gzip.compress(raw), "application/vnd.buck.csv+gzip")
+    assert client.post(file_url+"?epoch=0", files={"file":compressed}).status_code == 200
+    assert client.get(file_url).content == raw
     assert client.get(file_url,headers={"X-Archive-Key":"b"*64}).status_code==404
     assert client.post(file_url+"?epoch=0",files={"file":("test.csv",b"bad")}).status_code==422
     owner=hashlib.sha256(("a"*64).encode()).hexdigest()

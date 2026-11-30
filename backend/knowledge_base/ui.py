@@ -30,7 +30,7 @@ entry('language', '顶部语言与服务状态', 'language-toggle connection-sta
       'EN/中文切换界面语言。新任务的流式说明和最终回答使用发送时的界面语言，恢复同一任务时沿用原语言。后端已连接表示后端健康检查成功，不等于模型回答或 PLECS 仿真已经成功。尚未连接时去连接设置核对地址。提示条 × 只关闭当前提示，不修复错误也不撤销操作。')
 entry('csv-upload', '导入波形：拖入或选择 PLECS CSV', 'csv-file dropzone',
       '上传 导入 CSV 波形 upload import waveform',
-      '点击上传区或拖入 CSV，每个文件最大 32 MiB，不设行数上限。浏览器会等待 CSV 上传完成。使用本地后端时，也可在连接设置保存包含实验 CSV 的文件夹，再告诉助手文件名。助手可递归搜索该目录，找到明确匹配后直接加载，同名文件可用相对路径区分。导入后读取列、建议映射并检查数据，不会仅因上传就开始参数辨识。需要时间、电感电流、输出电压；实际 PWM 列可选。接着核对信号与单位映射。')
+      '点击上传区或拖入 CSV，每个文件最大 32 MiB，不设行数上限。从选择 CSV 到波形检查共用 2 分钟上限。提示会标明失败环节，有 HTTP 响应时可依状态码和服务端说明排查；若显示已接收但波形检查失败，可在当前数据上更正列映射后重新检查。使用本地后端时，也可在连接设置保存包含实验 CSV 的文件夹，再告诉助手文件名。助手可递归搜索该目录，找到明确匹配后直接加载，同名文件可用相对路径区分。导入后读取列、建议映射并检查数据，不会仅因上传就开始参数辨识。需要时间、电感电流、输出电压；实际 PWM 列可选。接着核对信号与单位映射。')
 entry('csv-library', '已有实验示例与历史 CSV', 'load-demo empty-demo toggle-csv-library csv-library-list csv-library-menu',
       '示例 历史CSV 下拉 文件列表 demo historical CSV library',
       '加载已有实验示例（空波形区的加载实验示例也是同一入口）加载项目示例数据，不生成一次新的实测实验。旁边下拉箭头展开/收起历史 CSV 列表，点击聊天区不会自动收起；列表内按Esc可收起。点击文件后收起列表并加载到当前会话；这不等于切换到文件原来的会话。加载失败时先检查备份状态或重新上传原文件。', 'frontend/csv-library.js')
@@ -45,7 +45,7 @@ entry('identification-panel', '进入参数辨识 / 退出辨识', 'enter-identi
       '进入参数辨识打开左侧参数表单和右侧分析区域；退出辨识收起辨识界面。这些按钮切换界面，不等于开始计算或取消已提交的任务。真正计算使用“开始参数辨识”。')
 entry('pwm-source', 'PWM 来源', 'pwm-source controller-settings',
       'PWM来源 自动 实测 重建 pwm source measured controller auto',
-      '七参数模式的自动选项用预测输出电压驱动 RC 反馈与 PWM。显式选择实测 PWM 可回放门极，两种方式都计入取样电流，使用电路编辑器保存的反馈参数。简化模型的自动选项在映射中有 PWM 列时使用实测状态，否则使用已知控制器重建；CSV 实际开关状态：必须有实际 0/1 PWM 列；三列 CSV·已知控制器重建：使用训练电压和已确认 RC 控制电路生成 PWM。重建仅适用于固定接线的非同步 Buck，固定已知 R 识别 L/C，CSV 从 t=0 开始、负载恒定、结束小于1 ms。重建不是测量；留出段用预测电压自主闭环。')
+      '七参数模式的自动选项取决于辨识方法：CircuitFit 用预测输出电压驱动 RC 反馈与 PWM；完整非理想 PANN 从上电时刻回放已映射的实测门极，缺少 PWM 列时无法启动。显式选择实测 PWM 可回放门极，两种方式都计入取样电流，使用电路编辑器保存的反馈参数。简化模型的自动选项在映射中有 PWM 列时使用实测状态，否则使用已知控制器重建；CSV 实际开关状态：必须有实际 0/1 PWM 列；三列 CSV·已知控制器重建：使用训练电压和已确认 RC 控制电路生成 PWM。重建仅适用于固定接线的非同步 Buck，固定已知 R 识别 L/C，CSV 从 t=0 开始、负载恒定、结束小于1 ms。重建不是测量；留出段用预测电压自主闭环。')
 entry('controller-confirm', '确认电路配置', 'controller-confirmed',
       '确认 接线 参数 controller confirmed topology',
       '只有实际电路接线与默认图一致、参数与当前设置一致，才选已确认。简化模型依赖训练电压重建 PWM 时需要确认。七参数自主闭环使用模型上电状态。修改电路设置、输入电压、频率、负载后通常需重新确认。上传参考图不能自动确认，也不能改变计算模型的固定拓扑。')
@@ -64,13 +64,13 @@ entry('fit-mode', '辨识目标 LC / LCR / LC_RL_RC / FULL_STAGE 与已知负载
       'FULL_STAGE 按模型上电初态与固定内部步长拟合七项器件，支持模型闭环或实测 PWM 回放。LCR 联合估计电感L、电容C、负载R；LC只估计L/C，R使用填写的已知负载，单位Ω、默认6，必须大于0.01且不超过100000。R不是ESR或电感绕组电阻。LC_RL_RC固定负载R、联合估计L/C及未指定的电阻；每项rL/rC正数固定，留空估计、0忽略该项。控制器重建支持LC和LC_RL_RC。电路编辑器的已知负载保存后同步左栏。')
 entry('method', '计算方法：开关电路波形拟合 / PANN / 抗噪加权积分', 'fit-method method-hint pann-settings',
       '计算方法 PANN 加权积分 weighted_integral method PyTorch 灰色',
-      'FULL_STAGE 使用 circuit_fit 开关电路波形拟合。简化模型的抗噪加权积分直接输出端点零权重积分估计，不做PANN微调，无需PyTorch。PANN以积分估计为初值继续优化参数与状态，需要后端PyTorch可用；不可用时选项禁用。PANN不保证更准确。切换方法会显示/隐藏PANN专属设置。')
+      'FULL_STAGE 支持 circuit_fit；选择 PANN 时映射实测门极、L/C 留空，负载固定，五项寄生分别留空估计或填写固定值，按模型上电初态连续预测。简化模型的抗噪加权积分直接输出端点零权重积分估计，不做PANN微调，无需PyTorch。PANN以积分估计为初值继续优化参数与状态，需要后端PyTorch可用；不可用时选项禁用。PANN不保证更准确。切换方法会显示/隐藏PANN专属设置。')
 entry('pann-state', 'PANN 窗口初值', 'pann-state', '窗口初值 联合估计 固定测量初值 pann_initial_state initial state',
-      '联合估计从含噪训练数据优化窗口初始电流/电压，另有50轮状态预热；固定测量初值把每个训练窗口起点的测量值作为初始条件，是对照选项。只影响PANN。留出验证连续运行，不逐窗口重置状态，也不以干净参考选初值。')
+      '联合估计从含噪训练数据优化窗口初始电流/电压，另有50轮状态预热；固定测量初值把每个训练窗口起点的测量值作为初始条件，是对照选项。仅适用于简化 PANN。留出验证连续运行，不逐窗口重置状态，也不以干净参考选初值。')
 entry('pann-window', 'PANN 窗口长度', 'pann-cycles', '窗口长度 自动 训练噪声 pann_window_cycles window length',
-      '自动按训练噪声选择，或明确1/2/3个开关周期。用于PANN训练窗口，不是总辨识区间，也不是去噪窗口。更长不一定更准确；加权积分方法不使用该PANN设置。')
+      '自动按训练噪声选择，或明确1/2/3个开关周期。用于简化 PANN 训练窗口，不是总辨识区间，也不是去噪窗口。更长不一定更准确；加权积分方法不使用该PANN设置。')
 entry('pann-epochs', 'PANN 训练轮数', 'pann-epochs', '轮数 训练 epochs training iterations',
-      '界面10～300，默认200，控制PANN训练轮数；联合初值另有50轮预热。当前训练按轮数执行，没有训练墙钟时间上限。增加轮数不保证参数更准；积分方法不使用此值。')
+      '界面10～300，默认200，控制PANN训练轮数；简化模型联合优化窗口初值时另有50轮预热；完整非理想模型从上电状态连续训练。当前训练按轮数执行，没有训练墙钟时间上限。增加轮数不保证参数更准；积分方法不使用此值。')
 entry('interval', '开始时间 / 结束时间', 'start-ms end-ms', '区间 起点 终点 时间 start_s end_s interval ms',
       '界面单位ms，后端为秒；留空使用可用数据的对应端点。选择恒定负载且有效的辨识区间，必须开始早于结束。重建模式要求从0开始并结束于1ms前，示例建议0～0.8ms。图上拖动缩放不是修改此处辨识区间。')
 entry('train-fraction', '训练区间占比', 'train-fraction train-label', '训练 留出 验证 比例 train_fraction split heldout',
@@ -122,9 +122,9 @@ entry('reasoning', '回答模式：快速 / 思考', 'reasoning-mode',
 entry('chat-collapse', '聊天输入框：收起 / 展开', 'toggle-chat-compose compact-chat-images',
       '输入框 回复框 收起 缩小 展开 箭头 单行 草稿 collapse expand composer compact',
       '左上角箭头把聊天输入区域收成一行，保留文字输入和发送按钮，再点可展开。只改变显示，不清空草稿、图片或回答模式，不停止Agent。收起时附件菜单、回答模式和上下文标签隐藏；有待发图片或 PDF 时，附件数量按钮仍可见，点击展开检查附件。Enter发送；Shift+Enter展开并换行。浏览器记住收起状态。')
-entry('chat-images', '聊天附件：图片、电路图、PDF 和厂家手册入库', 'manual-file manual-progress manual-reconnect chat-attachment-choice chat-pdf-file chat-image-file chat-image-list chat-image-dialog close-chat-image reuse-chat-image chat-image-preview',
+entry('chat-images', '聊天附件：图片、电路图、PDF 和厂家手册入库', 'manual-file manual-progress manual-close manual-reconnect chat-attachment-choice chat-pdf-file chat-image-file chat-image-list chat-image-dialog close-chat-image reuse-chat-image chat-image-preview',
       '添加图片 添加电路图 粘贴 拖入 移除 附加到当前提问 image attachment preview reuse',
-      '选择「用 OpenAI 整理手册并存入共享知识库」并上传 PDF 会启动后台任务。AI 识别图例、单位和两轴刻度，程序按原图取点，AI 复核采样叠图后自动保存到项目共享知识库。无法确认的曲线仅保留说明和页码。输入框上方的手册导入进度展示实际执行的步骤、曲线页码和保存结果。条目格式错误会自动重提取一次，再次失败时列出字段原因。进度查询中断后可点击「重新查看进度」。导入期间可继续聊天。旧版导入曲线重新上传原 PDF 后会自动复核。添加附件下拉框提供添加图片、添加电路图和添加 PDF。每次可选一份 PDF，重新选择会替换待发 PDF，发送后助手收到标有页码的可提取文字；扫描页可另发截图。添加附件与回答模式同一行，位于模式选择左侧；窄聊天区仍保留该顺序，服务信息另行显示。选择、粘贴或拖入PNG/JPEG/GIF/WebP，每次最多3张、单张最大8MB；压缩后发送，GIF只取首帧。添加电路图优先使用已保存参考图，没有上传图时把当前默认图及参数标注转成图片；输入框为空时填入分析提示，仍需发送。待发缩略图的移除按钮只移除本次附件；点击图片可放大，关闭只关闭预览，附加到当前提问复用预览图。历史提到图片不等于本轮重新附带原图。', 'frontend/chat-images.js')
+      '选择「用 OpenAI 整理手册并存入共享知识库」并上传 PDF 会启动后台任务。AI 识别图例、单位和两轴刻度，程序按原图取点，AI 复核采样叠图后自动保存到项目共享知识库。无法确认的曲线仅保留说明和页码。输入框上方的手册导入进度展示实际执行的步骤、曲线页码和保存结果。条目格式错误会自动重提取一次，再次失败时列出字段原因。进度查询中断后可点击「重新查看进度」。右上角的 × 可关闭当前进度框，后台继续导入。下次上传手册会显示新任务的进度。导入期间可继续聊天。旧版导入曲线重新上传原 PDF 后会自动复核。添加附件下拉框提供添加图片、添加电路图和添加 PDF。每次可选一份 PDF，重新选择会替换待发 PDF，发送后助手收到标有页码的可提取文字；扫描页可另发截图。添加附件与回答模式同一行，位于模式选择左侧；窄聊天区仍保留该顺序，服务信息另行显示。选择、粘贴或拖入PNG/JPEG/GIF/WebP，每次最多3张、单张最大8MB；压缩后发送，GIF只取首帧。添加电路图优先使用已保存参考图，没有上传图时把当前默认图及参数标注转成图片；输入框为空时填入分析提示，仍需发送。待发缩略图的移除按钮只移除本次附件；点击图片可放大，关闭只关闭预览，附加到当前提问复用预览图。历史提到图片不等于本轮重新附带原图。', 'frontend/chat-images.js')
 entry('agent-progress', 'Agent 任务进度与恢复面板', 'agent-progress agent-status agent-preview',
       '任务进度 状态 流式 回答 Harness agent progress',
       '显示Agent工具执行状态和逐步到达的回答文本，不显示内部推理。任务完成、失败、中断、停止含义不同；连接断开时后台可能继续运行。折叠面板不停止任务。', 'frontend/agent-harness.js')
@@ -163,7 +163,7 @@ entry('measurement', '噪声与残差诊断 / 需复核的触发原因 / 计算�
       '噪声与残差诊断给出测量/模型差异线索，训练局部噪声估计不是传感器标定，也不改变5%门槛。需复核原因列出当前结果实际触发项；查看计算条件与诊断展开详细记录。缺失旧记录不得编造原因；不能凭最优轮次恰好在末轮否定稳定性。')
 entry('reference', '诊断对照与可选参考：干净 CSV', 'choose-diagnostic-reference diagnostic-reference-file diagnostic-reference-confirm diagnostic-reference-status',
       '干净参考 参考CSV 确认 初值交换 诊断对照 clean reference diagnostic controls',
-      '可选上传干净参考CSV，与原数据须同列名、单位、时间网格；确认框声明同实验同工况、只去掉测量噪声，未确认不能用于参考对照。只用于评价，不参与训练，不替换主CSV。参考仅在当前后端缓存，刷新/过期需重选。助手分析可尝试四组参数/初值交换，需匹配PANN结果与原CSV，不重新训练。')
+      '可选上传干净参考CSV，与原数据须同列名、单位、时间网格；确认框声明同实验同工况、只去掉测量噪声，未确认不能用于参考对照。只用于评价，不参与训练，不替换主CSV。参考仅在当前后端缓存，刷新/过期需重选。简化模型的助手分析可尝试四组参数/初值交换，需匹配PANN结果与原CSV，不重新训练。')
 entry('analyze', '让助手分析结果：本对话 / 新对话', 'ask-error analysis-menu analyze-here analyze-new',
       '让助手分析结果 在本对话中分析 新对话分析 analyze result',
       '让助手分析结果按钮展开/收起菜单，点击聊天区保持展开，菜单内按Esc可收起；在本对话中分析发送右侧显示结果的完整数值快照，包括刚完成的结果；新对话分析先保存原会话并携带该结果建立新会话再分析，原任务缓存过期仍可复制快照。分析范围以右侧选中结果为准，使用该次计算参数、映射与真值对照，不用左栏待提交配置。快照随任务保存，后端缓存丢失不要求重新辨识；缺少原始波形或训练轨迹时明确说明对应限制。旧版未携带快照的失败任务可重新点击此按钮提交。更换历史结果后分析对象随选中项变化；在主对话要求比较两次结果时，Agent 可从同源目录按名称、显示时间、序号或精确ID定位，再读取各自快照的参数、配置、误差和诊断。同名无法唯一定位时询问，不猜选；读取不自动切换右侧或启动辨识。需要完成结果且当前无冲突任务。')
@@ -198,4 +198,4 @@ entry('project-links', 'Buck Lab 标志、实验工作台与项目来源链接',
 entry('parasitics', '基本信息：电感与电容寄生电阻',
       'include-parasitics full-stage-inputs full-stage-results stage-l stage-cw stage-c stage-esl stage-ron parasitic-settings inductor-resistance capacitor-esr parasitic-error circuit-inductor-resistance circuit-capacitor-esr',
       '内阻 寄生 电阻 绕组 ESR 理想 非理想 resistance winding capacitor parasitic',
-      '选择非理想功率级后进入七参数模式。主电感 L（µH）、绕组电阻 rL（Ω）、绕组并联电容 Cw（pF）、输出电容 C（µF）、ESR（Ω）、ESL（nH）和开关 Ron（Ω）分别留空估计、正数固定、0 忽略。使用模型闭环或实测 PWM 回放，波形灵敏度不足时结果标记为弱可辨识。理想模式下，计算rL=rC=0且电路图显示0。单位Ω，范围0～1000。LC/LCR模式开启后两项必须显式填写，0为固定零电阻。LC_RL_RC自动开启，每项正数固定，空白估计、0忽略该项；负数或非有限值拒绝。联合结果展示rL/rC及固定或估计状态。电路图在电感、电容各串联一个电阻，开启后可点击修改并同步左栏。关闭时保留输入草稿但计算按0；历史会话保存模型选择和数值。CSV电压对应输出端vo，ESR内部vC由模型换算。七参数采用开关电路波形拟合，简化模式提供积分与 PANN。')
+      '选择非理想功率级后进入七参数模式。主电感 L（µH）、绕组电阻 rL（Ω）、绕组并联电容 Cw（pF）、输出电容 C（µF）、ESR（Ω）、ESL（nH）和开关 Ron（Ω）分别留空估计、正数固定、0 忽略。使用模型闭环或实测 PWM 回放，波形灵敏度不足时结果标记为弱可辨识。理想模式下，计算rL=rC=0且电路图显示0。单位Ω，范围0～1000。LC/LCR模式开启后两项必须显式填写，0为固定零电阻。LC_RL_RC自动开启，每项正数固定，空白估计、0忽略该项；负数或非有限值拒绝。联合结果展示rL/rC及固定或估计状态。电路图在电感、电容各串联一个电阻，开启后可点击修改并同步左栏。关闭时保留输入草稿但计算按0；历史会话保存模型选择和数值。CSV电压对应输出端vo，ESR内部vC由模型换算。七参数模式提供 CircuitFit；完整非理想 PANN 要求实测门极、L 和 C 留空、已知负载 R，五项寄生可逐项固定或留空联合训练。')
