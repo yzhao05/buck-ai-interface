@@ -114,6 +114,21 @@ def test_stability_assessment_in_pdf(snapshot, language):
     assert ("训练已稳定，但拟合未达标" if language=="zh" else "Training is stable, but the waveform fit has not passed") in text
 
 
+@pytest.mark.parametrize("language", ["en", "zh"])
+def test_circuit_fit_report_shows_solver_evidence(snapshot, language):
+    snapshot["language"] = language
+    result = snapshot["result"]
+    result["method"] = "circuit_fit"
+    result["options"].update(mode="FULL_STAGE", pwm_source="measured")
+    result["diagnostics"] = {"multistart": {"selected_start": "user_initial", "distinct_starts": 3,
+                              "comparable_starts": 2, "lc_span_pct": {"L_H": 0, "C_F": 3.71}}}
+    reader = PdfReader(BytesIO(build_pdf(ReportRequest.model_validate(snapshot))))
+    text = " ".join(" ".join(page.extract_text().split()) for page in reader.pages)
+    assert ("求解情况" if language == "zh" else "Solver summary") in text
+    assert "user_initial" in text and "2 / 3" in text and "3.71%" in text
+    assert ("积分方法无迭代训练" if language == "zh" else "no iterative training") not in text
+
+
 def test_all_reasons_missing_chart_and_escaped_filename(snapshot):
     snapshot["notes"] = ["额外计算说明：PWM 采样边沿需核对。"]
     snapshot["result"]["filename"] = '<img src="https://invalid.example/test"> & experiment.csv'

@@ -198,7 +198,7 @@
         </section>
         <div id="validation" class="validation" hidden><div><span>留出电流 RMSE</span><strong id="rmse-i"></strong></div><div><span>留出电压 RMSE</span><strong id="rmse-v"></strong></div></div>
         <section id="result-assessment" class="result-assessment" hidden aria-label="结果分项判断">
-          <dl><dt>波形拟合</dt><dd id="waveform-assessment"></dd><dt>训练稳定性</dt><dd id="training-assessment"></dd><dt>参数准确性</dt><dd id="accuracy-assessment"></dd></dl>
+          <dl><dt>波形拟合</dt><dd id="waveform-assessment"></dd><dt id="solver-assessment-label">训练稳定性</dt><dd><span id="training-assessment"></span><ul id="circuitfit-evidence" hidden></ul></dd><dt>参数准确性</dt><dd id="accuracy-assessment"></dd></dl>
           <details id="training-evidence" hidden><summary>查看训练稳定性依据</summary><ul id="training-evidence-list"></ul></details>
           <details id="measurement-evidence"><summary>噪声与残差诊断</summary><ul id="measurement-evidence-list"></ul></details>
           <details><summary>诊断对照与可选参考</summary><p class="field-note">让助手分析时自动尝试参数与初值交换，不重新训练。需要同 CSV、区间和模型的已完成 PANN 结果及原始 CSV。</p>

@@ -16,6 +16,8 @@ def validate_structure(request, proposal, changes):
     """Validate model-selected values and resource IDs without parsing prose."""
     extras = {key: getattr(proposal, key).model_dump(exclude_unset=True) for key in ('mapping', 'assets', 'analysis')}
     for path, value in leaves({'changes': changes, **extras}, ''):
+        if path == 'changes.circuit_fit_initial' or path.startswith('changes.circuit_fit_initial.'):
+            continue  # The typed seed patch allows both individual and whole-map clears.
         if value is None and path not in ('changes.inductance_h', 'changes.winding_capacitance_f', 'changes.capacitance_f', 'changes.capacitor_esl_h', 'changes.switch_resistance_ohm', 'changes.start_s', 'changes.end_s', 'changes.inductor_resistance_ohm', 'changes.capacitor_esr_ohm', 'mapping.pwm', 'assets.circuit_id', 'analysis.reference_csv_id', 'analysis.truth_L_H', 'analysis.truth_C_F'):
             raise ValueError('Cannot clear field: ' + path)
     catalog = request.ui_context.catalog
@@ -41,21 +43,35 @@ def validate_structure(request, proposal, changes):
     if patch.get('pwm_source', request.ui_context.pwm_source_setting) == 'auto':
         mapping = {**(request.ui_context.mapping.model_dump() if request.ui_context.mapping else {}), **extras['mapping']}
         if mode == 'FULL_STAGE':
-            patch['pwm_source'] = 'measured' if patch['method'] == 'pann' or mapping.get('pwm') else 'controller'
+            # A selected CSV is loaded by the browser after this proposal. Validate
+            # positive CircuitFit seeds for the measured route here; the UI must
+            # confirm the target file's actual gate mapping before applying them.
+            check_target_gate = (patch['method'] == 'circuit_fit' and extras['assets'].get('csv_id')
+                                 and 'pwm' not in extras['mapping']
+                                 and any(value is not None for value in (changes.get('circuit_fit_initial') or {}).values()))
+            patch['pwm_source'] = 'measured' if patch['method'] == 'pann' or mapping.get('pwm') or check_target_gate else 'controller'
         else:
             patch['pwm_source'] = 'controller' if mapping and not mapping.get('pwm') else 'measured'
     model = FitOptions if (getattr(proposal, 'start_after_apply', False) or getattr(proposal, 'execute', False)) else FitOptionsDraft
     settings = {**current, **patch}
-    if settings.get('circuit_fit_initial'):
-        # Mirror the form: only seeds for active, unknown components are sent.
+    if current.get('circuit_fit_initial') or 'circuit_fit_initial' in changes:
+        # Changing mode or fixing a part removes its inherited seed from the request.
         from .full_stage import PARTS
         active = (mode == 'FULL_STAGE' and settings['method'] == 'circuit_fit'
                   and settings['pwm_source'] == 'measured'
                   and settings['inductance_h'] is None and settings['capacitance_f'] is None)
-        settings['circuit_fit_initial'] = {
-            key: settings['circuit_fit_initial'][key] for key, field, _, _ in PARTS
-            if active and settings[field] is None and key in settings['circuit_fit_initial']
-        } or None
+        previous = current.get('circuit_fit_initial') or {}
+        seeds = {key: previous[key] for key, field, _, _ in PARTS
+                 if active and settings[field] is None and key in previous}
+        if 'circuit_fit_initial' in changes:
+            update = changes['circuit_fit_initial']
+            if update is None:
+                seeds.clear()
+            else:
+                # Explicit values go through the normal FitOptions validation, including
+                # bounds and fixed/unknown conflicts in the resulting configuration.
+                seeds.update(update)
+        settings['circuit_fit_initial'] = {key: value for key, value in seeds.items() if value is not None} or None
     merged = model.model_validate(settings)
     if 'train_fraction' in changes and abs(changes['train_fraction'] * 20 - round(changes['train_fraction'] * 20)) > 1e-8:
         raise ValueError('训练占比与界面一致，仅支持 50%–85%，每档 5%')
@@ -72,6 +88,7 @@ FIELD_PROMPT = """
 此工具用于实验与分析表单。连接设置中的 PLECS 输出通道由 configure_plecs_ports 单独修改。口令与回答模式只能手动设置。
 changes 可设置 vin(V)、frequency_hz(Hz)、train_fraction(0.50–0.85，每档0.05)、pwm_source(auto/measured/controller)、
 FULL_STAGE 为固定负载的非理想功率级。选择 circuit_fit 时可用模型闭环或实测 PWM 回放。inductance_h、winding_capacitance_f、capacitance_f、capacitor_esl_h、switch_resistance_ohm、inductor_resistance_ohm、capacitor_esr_ohm 使用 SI 单位，null 表示估计、正数固定、零忽略。
+单次 CircuitFit 回放实测 PWM（包括自动且已映射门极）且 L、C 均待估时，changes.circuit_fit_initial 可局部指定待估器件的优化起点，键为 L_H、rL_ohm、Cw_F、C_F、rC_ohm、ESL_H、Ron_ohm，数值用 H、Ω、F。“把 L 的优化初值设为 50 µH”只写 {"circuit_fit_initial":{"L_H":0.00005}}，该 L 继续参与拟合；“固定 L = 50 µH”只写 {"inductance_h":0.00005}。起点和器件真值分别填写。单个起点恢复自动用对应键 null，全部起点恢复自动用 circuit_fit_initial=null；其他起点省略。若当前方法、门极或待估项不满足条件，说明所需配置并询问，不自行切换方法或释放固定值。
 include_parasitics(bool)、inductor_resistance_ohm(Ω)、capacitor_esr_ohm(Ω)。LC/LCR开启寄生电阻必须由用户提供两项非负数值，可显式为0；不得猜测。LC_RL_RC自动计入寄生电阻，固定负载R，每项正数固定，前端 null 估计，0 忽略；不能从真值或历史结果自动填入未知电阻。
 FULL_STAGE 的 pann 方法回放实测门极，L、C 留空，负载固定，五项寄生分别留空估计或填写固定值；从模型上电初态连续训练，仅 epochs 生效。简化 PANN 设置包括 pann_initial_state(joint/measured)、pann_window_cycles(0自动/1/2/3)。
 controller 是局部补丁，仅写指定元件：R1_ohm/R2_ohm/R3_ohm/R4_ohm(Ω)、C2_F/C3_F(F)、opamp_gain、reference_V、pwm_gain、

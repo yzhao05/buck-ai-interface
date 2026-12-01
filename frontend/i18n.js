@@ -529,6 +529,18 @@ window.BuckI18n = (() => {
     "PLECS 参考工况 · 七参数按基本信息中的输入辨识": "PLECS reference · The fit uses the seven component settings",
     "部分器件参数对当前波形不敏感，请查看七参数结果中的标记。": "Some component values have weak sensitivity in these waveforms. See the flagged parameters.",
     "达到相近训练误差的初值组数": "Starts with comparable training error",
+    "求解情况": "Solver assessment",
+    "迭代最小二乘拟合": "Iterative least-squares fit",
+    "迭代最小二乘拟合；此记录未提供多起点对照。": "Iterative least-squares fit. This record contains no comparison across starting points.",
+    "没有可优化的待估参数，仅回放电路波形。": "No estimable parameters. Only the circuit waveform was replayed.",
+    "现有记录不足以判断 L、C 的跨起点一致性": "Insufficient evidence to assess L and C agreement across starts",
+    "选中的优化起点": "Selected optimization start",
+    "默认起点": "Default start", "缩放起点": "Scaled start", "L、C 缩放起点": "Scaled L and C start",
+    "低电感起点": "Low-inductance start", "训练段积分起点": "Training-segment integral start",
+    "自定义起点": "User-specified start", "默认起点直接拟合": "Direct fit from the default start",
+    "缩放起点直接拟合": "Direct fit from a scaled start", "全训练段细化起点": "Full-segment refinement start",
+    "采样带宽起点": "Sampling-bandwidth start", "电感交叉验证起点": "Independent L start",
+    "电容交叉验证起点": "Independent C start",
     "训练误差相近的起点给出了不同的 L 或 C。": "Starts with comparable training errors disagree on L or C.",
     "自定义初值的拟合结果": "Fit from your starting values",
     "归一化训练 RMSE（自定义起点 / 选中解）": "Normalized training RMSE (your start / selected fit)",
@@ -819,7 +831,10 @@ window.BuckI18n = (() => {
     "选定区间需要至少 100 个采样点和 15 个开关周期。": "Select an interval with at least 100 samples and 15 switching cycles.",
     "单次最多分析 3000 个开关周期，请缩小辨识区间。": "The limit is 3000 switching cycles per analysis. Select a shorter interval.",
     "检测到明显负电流：当前模型是非同步 Buck，请检查信号方向或使用适配模型。": "Significant negative current detected. This model is an asynchronous Buck; check signal direction or use a compatible model.",
-    "训练或留出段采样不足，请调整区间。": "Not enough samples in the training or validation segment. Adjust the interval."
+    "训练或留出段采样不足，请调整区间。": "Not enough samples in the training or validation segment. Adjust the interval.",
+    "优化起点": "Optimization starting value",
+    "设置优化起点需要选择七参数 CircuitFit、实测 PWM，并将 L 和 C 留空。本次设置未应用。": "To set an optimization starting value, select seven-parameter CircuitFit with measured PWM and leave L and C free. Settings were not applied.",
+    "只能为待辨识的参数设置优化起点。本次设置未应用。": "Optimization starting values apply only to parameters being estimated. Settings were not applied."
   };
   Object.assign(english, {
     "需复核的触发原因": "Reasons for review",

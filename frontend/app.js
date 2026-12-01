@@ -267,9 +267,15 @@ function resolvePwmSource(selected, mode, method, mapping) {
 function pwmSource() {
   return resolvePwmSource($("pwm-source").value, $("fit-mode").value, $("fit-method").value, state.mapping);
 }
-function usesCircuitFitSeeds() {
-  return $("fit-mode").value === "FULL_STAGE" && $("fit-method").value === "circuit_fit"
-    && pwmSource() === "measured" && !$("stage-l").value && !$("stage-c").value;
+function stagePartIsFree(changes, field, id) {
+  return Object.hasOwn(changes,field) ? changes[field] === null : $(id).value === "";
+}
+function usesCircuitFitSeeds(changes={}, mapping=state.mapping) {
+  const currentMode=$("fit-mode").value, mode=changes.mode ?? currentMode;
+  const method=changes.method ?? (mode==="FULL_STAGE" && mode!==currentMode ? "circuit_fit" : $("fit-method").value);
+  return mode==="FULL_STAGE" && method==="circuit_fit"
+    && resolvePwmSource(changes.pwm_source ?? $("pwm-source").value,mode,method,mapping)==="measured"
+    && stagePartIsFree(changes,"inductance_h","stage-l") && stagePartIsFree(changes,"capacitance_f","stage-c");
 }
 function prepareControllerDefaults() {
   if ($("fit-mode").value === "FULL_STAGE" || pwmSource() !== "controller") return;
@@ -805,6 +811,64 @@ function resultAssessment(r) {
     training:(r.method || r.options?.method)==="pann" ? c || {status:"insufficient_history"} : {status:"not_applicable"},
     parameter_accuracy:parameterComparison(r) ? {status:"compared",...parameterComparison(r)} : {status:"unverified",reason:"no_ground_truth_comparison"}};
 }
+function circuitFitStartName(key) {
+  const names={default:"默认起点",nominal:"默认起点",scaled:"缩放起点",scaled_lc:"L、C 缩放起点",
+    low_L:"低电感起点",training_integral:"训练段积分起点",user_initial:"自定义起点",
+    direct_default:"默认起点直接拟合",direct_nominal:"默认起点直接拟合",direct_scaled:"缩放起点直接拟合",
+    full_refinement:"全训练段细化起点",sampling_bandwidth:"采样带宽起点",
+    confirm_L_H:"电感交叉验证起点",confirm_C_F:"电容交叉验证起点"};
+  const scaled=String(key).match(/^(winding_capacitance|capacitor_esl)_(0\.1|10)x$/);
+  if(scaled)return `${scaled[1]==="winding_capacitance"?"Cw":"ESL"} × ${scaled[2]}`;
+  return Object.hasOwn(names,key) ? tr(names[key]) : key;
+}
+function displayCircuitFitAssessment(diagnostics,list) {
+  const starts=diagnostics?.multistart, status=diagnostics?.parameter_status;
+  const add=(label,value)=>{
+    const li=document.createElement("li");
+    li.textContent=`${tr(label)}: ${value}`;list.append(li);
+  };
+  const summary=$("training-assessment");
+  if(!starts){
+    const replayOnly=BuckCircuit.parts.every(([key])=>["fixed","ignored","unobservable"].includes(status?.[key]));
+    ui(summary,replayOnly
+      ? "没有可优化的待估参数，仅回放电路波形。"
+      : "迭代最小二乘拟合；此记录未提供多起点对照。");
+    return;
+  }
+  const count=starts.comparable_starts;
+  const span=starts.lc_span_pct ?? starts.parameter_span_pct;
+  const hasSpread=Number.isInteger(count) && count>=2 && Number.isFinite(span?.L_H) && Number.isFinite(span?.C_F);
+  const conclusion=hasSpread && typeof starts.lc_consensus==="boolean"
+    ? tr(starts.lc_consensus?"不同初值得到的 L、C 一致（5% 判据）":"L、C 的多初值一致性待复核")
+    : tr("现有记录不足以判断 L、C 的跨起点一致性");
+  ui(summary,`${tr("迭代最小二乘拟合")} · ${conclusion}`);
+  const trials=Array.isArray(starts.trials) ? starts.trials : [];
+  const selected=trials.find(trial=>trial.start===starts.selected_start);
+  const lcValues=values=>Number.isFinite(values?.L_H) && Number.isFinite(values?.C_F)
+    ? ` (L = ${fmt(values.L_H*1e6,6)} µH, C = ${fmt(values.C_F*1e6,6)} µF)` : "";
+  if(starts.selected_start){
+    // The closed-loop refinement continues from a fitted candidate with the same independent start ID.
+    const origin=starts.selected_start==="full_refinement" && selected?.start_id!=null
+      ? trials.find(trial=>trial!==selected && trial.start_id===selected.start_id) : null;
+    const chosen=origin
+      ? circuitFitStartName(origin.start)+lcValues(origin.start_SI)+" → "+circuitFitStartName(starts.selected_start)
+      : circuitFitStartName(starts.selected_start)+lcValues(selected?.start_SI);
+    add("选中的优化起点",chosen);
+  }
+  if(Number.isInteger(count)){
+    const total=starts.distinct_starts;
+    add("达到相近训练误差的初值组数",Number.isInteger(total) ? `${count} / ${total}` : String(count));
+  }
+  if(hasSpread)add("近优解的参数极差 / 均值",`L ${fmt(span.L_H,4)}% · C ${fmt(span.C_F,4)}%`);
+  const user=trials.find(trial=>trial.user_initial || trial.start==="user_initial");
+  const outcomes={selected:"已选用该起点的结果",comparable:"训练误差接近选中解",higher_residual:"训练误差较大，已采用其他起点的结果",failed:"该起点求解失败，已采用其他起点的结果"};
+  if(user && Object.hasOwn(outcomes,user.fit_status)){
+    add("自定义初值的拟合结果",tr(outcomes[user.fit_status])+lcValues(user.fitted_SI));
+    if(user!==selected && Number.isFinite(user.normalized_train_rmse) && Number.isFinite(selected?.normalized_train_rmse))
+      add("归一化训练 RMSE（自定义起点 / 选中解）",`${fmt(user.normalized_train_rmse)} / ${fmt(selected.normalized_train_rmse)}`);
+  }
+  list.hidden=!list.childElementCount;
+}
 function displayAssessment() {
   refreshDiagnosticReference();
   const r=state.result;$("result-assessment").hidden=!r;if(!r)return;
@@ -813,11 +877,15 @@ function displayAssessment() {
   for(const text of measurementLines(r)){const li=document.createElement("li");li.textContent=text;$("measurement-evidence-list").append(li);}
   const a=resultAssessment(r), c=a.training;
   ui($("waveform-assessment"),a.waveform.status==="passed" ? "达标：电流、电压留出 NRMSE 均不超过 5%" : "未达标或缺少有效留出误差");
-  const labels={stable:"末段稳定（经验判据，非收敛证明）",not_stable:"尚未达到末段稳定判据",insufficient_history:"证据不足：轮数过少或历史未记录逐轮数据",not_applicable:"不适用：积分方法无迭代训练"};
-  ui($("training-assessment"), c.status==="stable" && a.waveform.status!=="passed" ? "训练已稳定，但拟合未达标（经验判据）" : c.status==="stable" && c.version==="two-window-stability-v2" ? "训练已稳定（试用判据，待实验校准）" : labels[c.status] || labels.insufficient_history);
   ui($("accuracy-assessment"),parameterComparison(r) ? "已对照用户提供的真值，详见上方相对误差（真值未独立核验）" : "未验证：尚未计算真值相对误差");
   const list=$("training-evidence-list");list.replaceChildren();
   $("training-evidence").hidden=!c.thresholds;
+  const circuitFit=(r.method || r.options?.method)==="circuit_fit";
+  ui($("solver-assessment-label"),circuitFit?"求解情况":"训练稳定性");
+  const solverList=$("circuitfit-evidence");solverList.replaceChildren();solverList.hidden=true;
+  if(circuitFit){displayCircuitFitAssessment(r.diagnostics,solverList);return;}
+  const labels={stable:"末段稳定（经验判据，非收敛证明）",not_stable:"尚未达到末段稳定判据",insufficient_history:"证据不足：轮数过少或历史未记录逐轮数据",not_applicable:"不适用：积分方法无迭代训练"};
+  ui($("training-assessment"), c.status==="stable" && a.waveform.status!=="passed" ? "训练已稳定，但拟合未达标（经验判据）" : c.status==="stable" && c.version==="two-window-stability-v2" ? "训练已稳定（试用判据，待实验校准）" : labels[c.status] || labels.insufficient_history);
   if (!c.thresholds)return;
   const add=(label,value)=>{const li=document.createElement("li");li.textContent=`${tr(label)}: ${value}`;list.append(li);};
   const t=c.thresholds;
@@ -944,29 +1012,6 @@ function displayResult({preserveZoom=false}={}) {
   } else if (r.diagnostics.initialization_used) {
     const labels = {startup_transient:"单项辨识初值来自上电瞬态",default:"单项辨识使用默认初值",resonance:"单项辨识使用谐振初值"};
     if (labels[r.diagnostics.initialization_used]) seedNote = labels[r.diagnostics.initialization_used] + "\n";
-  }
-  const starts=r.diagnostics.multistart;
-  if(starts && Array.isArray(starts.trials)){
-    if(typeof starts.lc_consensus==="boolean"){
-      seedNote+=tr(starts.lc_consensus ? "不同初值得到的 L、C 一致（5% 判据）" : "L、C 的多初值一致性待复核")+"\n";
-    }
-    seedNote+=`${tr("达到相近训练误差的初值组数")} ${starts.comparable_starts} / ${starts.distinct_starts ?? starts.trials.length}\n`;
-    const userTrial=starts.trials.find(trial=>trial.user_initial || trial.start==="user_initial");
-    if(userTrial?.fit_status){
-      const outcomes={selected:"已选用该起点的结果",comparable:"训练误差接近选中解",higher_residual:"训练误差较大，已采用其他起点的结果",failed:"该起点求解失败，已采用其他起点的结果"};
-      const values=userTrial.fitted_SI;
-      const localLC=Number.isFinite(values?.L_H)&&Number.isFinite(values?.C_F)
-        ? ` (L = ${fmt(values.L_H*1e6,6)} µH, C = ${fmt(values.C_F*1e6,6)} µF)` : "";
-      if(outcomes[userTrial.fit_status]) seedNote+=`${tr("自定义初值的拟合结果")} · ${tr(outcomes[userTrial.fit_status])}${localLC}\n`;
-      const selected=starts.trials.find(trial=>trial.start===starts.selected_start);
-      if(userTrial!==selected && Number.isFinite(userTrial.normalized_train_rmse) && Number.isFinite(selected?.normalized_train_rmse)){
-        seedNote+=`${tr("归一化训练 RMSE（自定义起点 / 选中解）")} ${fmt(userTrial.normalized_train_rmse)} / ${fmt(selected.normalized_train_rmse)}\n`;
-      }
-    }
-    const span=starts.lc_span_pct;
-    if(Number.isFinite(span?.L_H) && Number.isFinite(span?.C_F)){
-      seedNote+=`${tr("近优解的参数极差 / 均值")} · L ${fmt(span.L_H,4)}% · C ${fmt(span.C_F,4)}%\n`;
-    }
   }
   ui($("result-notes"), `${seedNote}${driveNote}${r.validation_kind}\n${parameterErrorNote()}`);
   $("diagnostics").hidden = false;
@@ -1205,7 +1250,7 @@ async function applyIdentificationAction(action, context) {
   if(action.type==="identification_plan")return acceptIdentificationPlan(action,context);
   if (action.type!=="configure_identification" || typeof action.open_panel!=="boolean" || typeof action.start_after_apply!=="boolean") throw new Error("配置操作格式无效。");
   const changes=action.changes;
-  if (!validConfigurationChanges(changes) || !validConfigurationExtras(action)
+  if (!validConfigurationChanges(changes,{allowCircuitFitStarts:true}) || !validConfigurationExtras(action)
       || ("method" in changes && !["pann","weighted_integral","circuit_fit"].includes(changes.method))
       || ("mode" in changes && !["LC","LCR","LC_RL_RC","FULL_STAGE"].includes(changes.mode))
       || ("resistance_ohm" in changes && !(typeof changes.resistance_ohm==="number" && Number.isFinite(changes.resistance_ohm) && changes.resistance_ohm>.01 && changes.resistance_ohm<=100000))) throw new Error("配置操作格式无效。");
@@ -1233,6 +1278,12 @@ async function applyIdentificationAction(action, context) {
   const staged=await prepareConfigurationExtras(action,context);
   const selectedSource=changes.pwm_source||$('pwm-source').value;
   const targetMapping=staged.mapping||state.mapping;
+  if (changes.circuit_fit_initial && Object.values(changes.circuit_fit_initial).some(value=>value!==null)) {
+    if (!usesCircuitFitSeeds(changes,targetMapping))
+      return tr("设置优化起点需要选择七参数 CircuitFit、实测 PWM，并将 L 和 C 留空。本次设置未应用。");
+    if (BuckCircuit.parts.some(([key,field,id])=>changes.circuit_fit_initial[key]!=null && !stagePartIsFree(changes,field,id)))
+      return tr("只能为待辨识的参数设置优化起点。本次设置未应用。");
+  }
   const targetSource=resolvePwmSource(selectedSource,changes.mode||$('fit-mode').value,changes.method||$('fit-method').value,targetMapping);
   const loadOnly=staged.dataset && !Object.keys(changes).length && !action.start_after_apply;
   if(!loadOnly && targetSource==='controller'&&(changes.mode||$('fit-mode').value)==='LCR')return tr('重建 PWM 需要固定负载 R，可选择 LC 或 LC_RL_RC 模式，本次未修改设置。');
@@ -1245,6 +1296,14 @@ async function applyIdentificationAction(action, context) {
     setIdentificationOpen(true);
   }
   applied.push(...applyConfigurationChanges(changes,{resetConfirmation:Boolean(staged.dataset||staged.mappingChanged||staged.imageChanged)}));
+  // A previously inactive input can still hold a manual draft. When chat
+  // re-enables it, use only starts present in the validated request or patch.
+  if(context.options && usesCircuitFitSeeds()){
+    for(const [key,,id] of BuckCircuit.parts){
+      if(!$(id).value && context.options.circuit_fit_initial?.[key]==null && changes.circuit_fit_initial?.[key]==null)
+        $('seed-'+id).value='';
+    }
+  }
   controls();persistConversation();
   const prefix=tr(applied.length ? "辨识设置已应用。" : "参数辨识面板已打开。")+(applied.length ? ` ${applied.join(" · ")}。` : "");
   if(action.start_after_apply || action.request_selection){

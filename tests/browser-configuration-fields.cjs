@@ -1,8 +1,8 @@
 const assert=require('node:assert/strict');
 const {spawn,execFileSync}=require('node:child_process');
-const {chromium}=require('../.tmp/browser/node_modules/playwright-core');
+const {chromium}=require(process.env.PLAYWRIGHT_PATH || '../.tmp/browser/node_modules/playwright-core');
 (async()=>{
- const proc=spawn('.venv/Scripts/python.exe',['-m','uvicorn','backend.main:app','--host','127.0.0.1','--port','8018'],{windowsHide:true,stdio:'ignore',env:{...process.env,DEEPSEEK_API_KEY:'',APP_ACCESS_TOKEN:'',APP_ENV:'development',CORS_ORIGINS:'http://127.0.0.1:8018'}});
+ const proc=spawn(process.env.TEST_PYTHON || '.venv/Scripts/python.exe',['-m','uvicorn','backend.main:app','--host','127.0.0.1','--port','8018'],{windowsHide:true,stdio:'ignore',env:{...process.env,DEEPSEEK_API_KEY:'',APP_ACCESS_TOKEN:'',APP_ENV:'development',CORS_ORIGINS:'http://127.0.0.1:8018'}});
  let browser;
  try{
   for(let i=0;i<60;i++){try{if((await fetch('http://127.0.0.1:8018/api/health')).ok)break;}catch{}await new Promise(r=>setTimeout(r,500));}
@@ -50,7 +50,7 @@ const {chromium}=require('../.tmp/browser/node_modules/playwright-core');
   const all=await page.evaluate(()=>Object.fromEntries(BuckCircuit.specs.map(([key,,,scale,value])=>[key,Number((value*scale).toPrecision(15))])));
   await send('设置所有控制器字段',{changes:{controller:all}});assert.deepEqual(await page.evaluate(()=>BuckCircuit.read()),all);
   // Manual input inventory: every experimental control maps to a chat field.
-  assert.deepEqual(await page.evaluate(()=>experimentFields.filter(id=>!['reasoning-mode','controller-image','controller-image-name','controller-image-library','controller-parameters','controller-confirmed','selected-result','chat-images','chat-pdf'].includes(id)&&!Object.values(configurationFields).some(s=>s[0]===id))),[]);
+  assert.deepEqual(await page.evaluate(()=>experimentFields.filter(id=>!['reasoning-mode','controller-image','controller-image-name','controller-image-library','controller-parameters','controller-confirmed','selected-result','chat-images','chat-pdf'].includes(id)&&!Object.values(configurationFields).some(s=>s[0]===id)&&!BuckCircuit.parts.some(part=>id==='seed-'+part[2]))),[]);
   const mapping=await page.evaluate(()=>state.mapping);
   await send('修改时间单位为ms',{mapping:{time_unit:'ms'}});assert.equal(await page.locator('#time-unit').inputValue(),'ms');
   await send('恢复s',{mapping:{time_unit:'s'}});assert.deepEqual(await page.evaluate(()=>state.mapping),mapping);
@@ -119,6 +119,63 @@ const {chromium}=require('../.tmp/browser/node_modules/playwright-core');
   assert.equal(await page.evaluate(()=>state.dataset.sha256),csv.id.slice(4));
   assert(await page.evaluate(()=>Boolean(state.mapping)));
   assert.equal(await page.evaluate(()=>currentIdentificationPlan().status),'paused');assert.equal(fits.length,3);
+  // Exercise the same chat transport and options as the manual CircuitFit form.
+  await page.locator('#new-chat').click();await ready();
+  await page.locator('#load-demo').click();await ready();
+  const withGate=await page.evaluate(()=>'csv:'+state.dataset.sha256);
+  const threeColumns=require('node:fs').readFileSync(require.resolve('../examples/plecs_buck_case16a.csv'),'utf8')
+    .trim().split(/\r?\n/).slice(0,1001).map(line=>line.split(',').slice(0,3).join(',')).join('\n');
+  await page.locator('#csv-file').setInputFiles({name:'three-column.csv',mimeType:'text/csv',buffer:Buffer.from(threeColumns)});await ready();
+  const noGate=await page.evaluate(()=>'csv:'+state.dataset.sha256);
+  assert.equal(await page.evaluate(()=>state.mapping.pwm),null);
+  await send('换到带门极的 CSV，把 L 的优化初值设为 50 µH',{assets:{csv_id:withGate},changes:{mode:'FULL_STAGE',pwm_source:'auto',circuit_fit_initial:{L_H:50e-6}}});
+  assert.equal(await page.locator('#seed-stage-l').inputValue(),'50');
+  assert.equal(await page.locator('#stage-l').inputValue(),'');
+  assert.match(await answer(),/主电感 L = 待辨识 · 优化起点 = 50 µH/);
+  await send('设置 C 和 Cw 的起点',{changes:{circuit_fit_initial:{C_F:330e-6,Cw_F:47e-12}}});
+  assert.deepEqual(await page.evaluate(()=>options().circuit_fit_initial),{L_H:50e-6,C_F:330e-6,Cw_F:47e-12});
+  await send('清除 Cw 起点',{changes:{circuit_fit_initial:{Cw_F:null}}});
+  assert.equal(await page.locator('#seed-stage-cw').inputValue(),'');
+  const beforeInvalid=await page.evaluate(()=>options());
+  await send('换到三列 CSV 并设置起点',{assets:{csv_id:noGate},changes:{vin:99,circuit_fit_initial:{L_H:80e-6}},start_after_apply:true});
+  assert.match(await answer(),/设置优化起点需要/);
+  assert.deepEqual(await page.evaluate(()=>options()),beforeInvalid);
+  assert.equal(await page.evaluate(()=>'csv:'+state.dataset.sha256),withGate);
+  await send('给已忽略的 rL 设置起点',{changes:{inductor_resistance_ohm:0,circuit_fit_initial:{rL_ohm:.1}}});
+  assert.match(await answer(),/只能为待辨识的参数/);
+  assert.deepEqual(await page.evaluate(()=>options()),beforeInvalid);
+  await send('对闭环设置起点并开始',{changes:{vin:99,pwm_source:'controller',circuit_fit_initial:{L_H:80e-6}},start_after_apply:true});
+  assert.match(await answer(),/设置优化起点需要/);
+  assert.deepEqual(await page.evaluate(()=>options()),beforeInvalid);
+  assert.equal(fits.length,3);
+  await page.locator('#language-toggle').click();
+  await send('Fix L at 50 µH',{changes:{inductance_h:50e-6}});
+  assert.match(await answer(),/Winding inductance L = Fixed 50 µH/);
+  assert.doesNotMatch(await answer(),/Optimization starting value = 50/);
+  assert.equal(await page.evaluate(()=>options().circuit_fit_initial),null);
+  assert.equal(await page.locator('#seed-stage-c').inputValue(),'330'); // inactive manual draft
+  await send('Estimate L again',{changes:{inductance_h:null}});
+  assert.equal(await page.evaluate(()=>options().circuit_fit_initial),null);
+  assert.equal(await page.locator('#seed-stage-c').inputValue(),'');
+  assert.equal(await page.locator('#seed-stage-l').inputValue(),'');
+  await send('Set the capacitance start to 470 µF',{changes:{circuit_fit_initial:{C_F:470e-6}}});
+  await send('Clear all starting values',{changes:{circuit_fit_initial:null}});
+  assert.equal(await page.evaluate(()=>options().circuit_fit_initial),null);
+  await send('Fix L again',{changes:{inductance_h:50e-6}});
+  await send('Estimate L, starting at 50 µH',{changes:{inductance_h:null,circuit_fit_initial:{L_H:50e-6}}});
+  assert.match(await answer(),/Winding inductance L = To identify · Optimization starting value = 50 µH/);
+  assert.equal(fits.length,3);
+  await send('Fix the five parasitics and fit the first 0.2 ms',{changes:{inductor_resistance_ohm:.25,winding_capacitance_f:30e-12,
+    capacitor_esr_ohm:.12,capacitor_esl_h:15e-9,switch_resistance_ohm:.04,end_s:.0002}});
+  await page.unroute('**/api/identify'); // Submit to the actual FitOptions validator and solver.
+  const submission=page.waitForResponse(response=>response.url().endsWith('/api/identify'));
+  await send('Start CircuitFit',{start_after_apply:true});
+  assert.equal((await submission).status(),202);
+  assert.equal(fits[3].options.inductance_h,null);
+  assert.equal(fits[3].options.method,'circuit_fit');
+  assert.equal(fits[3].options.pwm_source,'measured');
+  assert.deepEqual(fits[3].options.circuit_fit_initial,{L_H:50e-6});
+  assert.deepEqual(await page.evaluate(()=>state.result?.options.circuit_fit_initial),{L_H:50e-6});
   assert.deepEqual(errors,[]);
   console.log('PASS: all experimental fields, partial edits, units, atomic rejection, uploaded CSV/circuit selection, truth/reference analysis, confirmation pause/resume, real fit payload');
  }finally{if(browser)await browser.close();if(proc.exitCode===null)try{execFileSync('taskkill',['/PID',String(proc.pid),'/T','/F'],{stdio:'ignore',windowsHide:true});}catch{proc.kill();}}

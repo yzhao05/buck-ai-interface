@@ -179,6 +179,12 @@ class IdentificationTuning(FitChanges):
 
 
 class IdentificationChanges(IdentificationTuning):
+    # Only a single CircuitFit run accepts starting values. Omitted keys retain their current seeds.
+    circuit_fit_initial: dict[
+        Literal['L_H', 'rL_ohm', 'Cw_F', 'C_F', 'rC_ohm', 'ESL_H', 'Ron_ohm'],
+        Annotated[float, Field(strict=True, ge=1e-16)] | None
+    ] | None = Field(default=None, min_length=1, max_length=7,
+                     description='Partial CircuitFit starting values in SI units. Null clears one seed or the whole map.')
     method: Literal["pann", "weighted_integral","circuit_fit"] | None = None
     mode: Literal["LC", "LCR", "LC_RL_RC", "FULL_STAGE"] | None = None
     resistance_ohm: float | None = Field(default=None, strict=True, gt=0.01, le=100000)

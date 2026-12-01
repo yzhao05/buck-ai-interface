@@ -133,10 +133,18 @@ class ParameterComparison(Snapshot):
     ground_truth: GroundTruth
 
 
+class MultistartSummary(Snapshot):
+    selected_start: str | None = Field(default=None, max_length=120)
+    distinct_starts: int | None = Field(default=None, ge=0)
+    comparable_starts: int | None = Field(default=None, ge=0)
+    lc_span_pct: dict[Literal["L_H", "C_F"], Number] = Field(default_factory=dict)
+
+
 class CircuitDiagnostics(Snapshot):
     weak_parameters: list[str] = Field(default_factory=list, max_length=7)
     unobservable_parameters: list[str] = Field(default_factory=list, max_length=7)
     pann: PannTrainingDiagnostics | None = None
+    multistart: MultistartSummary | None = None
 
 
 class ReportResult(Snapshot):
@@ -354,11 +362,28 @@ def build_pdf(request: ReportRequest) -> bytes:
         statuses["stable"] = t("训练已稳定（试用判据，待实验校准）", "Training is stable (trial rule, pending experimental calibration)")
     if not waveform:
         statuses["stable"] = t("训练已稳定，但拟合未达标（经验判据）", "Training is stable, but the waveform fit has not passed (heuristic)")
-    table([(t("波形拟合", "Waveform fit"), t("达标：留出电流、电压 NRMSE 均不超过 5%", "Passed: both holdout NRMSE values at most 5%") if waveform else t("未达标或证据不足", "Not passed or insufficient evidence")),
-           (t("训练稳定性", "Training stability"), statuses[training.status]),
-           (t("参数准确性", "Parameter accuracy"), t("已对照用户提供的真值；真值未独立核验", "Compared with user-provided ground truth; reference not independently verified") if parameter_errors is not None else t("未验证：未提供真值", "Unverified: no ground truth provided"))])
+    rows = [(t("波形拟合", "Waveform fit"), t("达标：留出电流、电压 NRMSE 均不超过 5%", "Passed: both holdout NRMSE values at most 5%") if waveform else t("未达标或证据不足", "Not passed or insufficient evidence"))]
+    if r.method == "circuit_fit":
+        starts = r.diagnostics.multistart
+        rows.append((t("求解情况", "Solver summary"), t("迭代最小二乘拟合", "Iterative least-squares fit") if starts else t("本记录未提供多起点对照", "No multistart comparison recorded")))
+        if starts:
+            if starts.selected_start:
+                rows.append((t("选中的起点", "Selected start"), starts.selected_start))
+            if starts.comparable_starts is not None:
+                count = str(starts.comparable_starts)
+                if starts.distinct_starts is not None:
+                    count += f" / {starts.distinct_starts}"
+                rows.append((t("达到相近训练误差的起点", "Starts with comparable training error"), count))
+            if (starts.comparable_starts or 0) >= 2:
+                for symbol, key in (("L", "L_H"), ("C", "C_F")):
+                    if key in starts.lc_span_pct:
+                        rows.append((symbol + t(" 相对极差", " relative spread"), n(starts.lc_span_pct[key]) + "%"))
+    else:
+        rows.append((t("训练稳定性", "Training stability"), statuses[training.status]))
+    rows.append((t("参数准确性", "Parameter accuracy"), t("已对照用户提供的真值；真值未独立核验", "Compared with user-provided ground truth; reference not independently verified") if parameter_errors is not None else t("未验证：未提供真值", "Unverified: no ground truth provided")))
+    table(rows)
     story.append(p(t("标签颜色不代表精度提升。训练稳定、波形拟合达标都不能证明参数准确。", "Badge color does not imply improved accuracy. Training stability and waveform fit do not prove parameter accuracy."), small))
-    if training.thresholds and training.version == "two-window-stability-v2":
+    if r.method == "pann" and training.thresholds and training.version == "two-window-stability-v2":
         th = training.thresholds
         table([(t("判据版本", "Rule version"), training.version),
                (t("窗口轮数 / 连续稳定次数要求", "Window size / checks required"), f"{n(th.get('window_epochs'))} / {n(th.get('required_stable_checks'))}"),
@@ -370,7 +395,7 @@ def build_pdf(request: ReportRequest) -> bytes:
                (t("绝对容差是否生效", "Absolute tolerance applied"), t("是", "Yes") if training.loss_absolute_tolerance_used else t("否", "No")),
                (t("参数峰峰变化 / 要求", "Parameter span / requirement"), "; ".join(f"{k}: {n(v)}%" for k,v in training.parameter_span_pct.items()) + f" / < {n(th.get('parameter_span_pct'))}%"),
                (t("损失归一化分母下限", "Loss denominator floor"), n(th.get('loss_scale_floor')))])
-    elif training.thresholds:
+    elif r.method == "pann" and training.thresholds:
         th = training.thresholds
         table([(t("窗口轮数 / 连续稳定次数要求", "Window epochs / required stable checks"), f"{n(th.get('window_epochs'))} / {n(th.get('required_stable_checks'))}"),
                (t("末段连续稳定次数", "Consecutive stable checks at end"), str(training.stable_checks)),

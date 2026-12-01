@@ -9,6 +9,83 @@ from backend.configuration_fields import validate_structure
 from test_configuration import provider, request
 
 
+def circuit_fit_request():
+    from backend.schemas import FitOptionsDraft, Mapping
+    req = request('把 L 的优化初值设为 50 µH')
+    req.ui_context.options = FitOptionsDraft(mode='FULL_STAGE', method='circuit_fit', pwm_source='measured',
+                                              circuit_fit_initial={'C_F': 330e-6, 'rL_ohm': .2})
+    req.ui_context.pwm_source_setting = 'auto'
+    req.ui_context.mapping = Mapping(time='t', current='i', voltage='v', pwm='gate')
+    req.ui_context.columns = ['t', 'i', 'v', 'gate']
+    return req
+
+
+@pytest.mark.parametrize('execute', [False, True])
+def test_circuit_fit_chat_start_is_an_si_patch_and_l_remains_free(monkeypatch, execute):
+    req = circuit_fit_request()
+    changes = {'circuit_fit_initial': {'L_H': 50e-6, 'rL_ohm': None}}
+    proposal = ConfigureIdentification(open_panel=True, changes=changes, start_after_apply=execute,
+        execution_selection={'methods': ['circuit_fit'], 'pwm_sources': ['auto'],
+                             'method_evidence': 'CircuitFit', 'pwm_evidence': 'auto'})
+    provider(monkeypatch, proposal.model_dump(exclude_unset=True))
+    action = asyncio.run(chat.answer(req, None))['ui_action']
+    assert action['changes'] == changes and action['start_after_apply'] is execute
+    submitted, _ = validate_structure(req, proposal, action['changes'])
+    assert submitted.pwm_source == 'measured'
+    assert submitted.circuit_fit_initial == {'L_H': 50e-6, 'C_F': 330e-6}
+    assert submitted.inductance_h is None and submitted.capacitance_f is None
+
+
+def test_circuit_fit_chat_clear_all_or_fix_a_component():
+    req = circuit_fit_request()
+    for patch, fixed, seeds in [
+        ({'circuit_fit_initial': None}, None, None),
+        ({'capacitor_esr_ohm': .12, 'circuit_fit_initial': {'rL_ohm': None}}, None, {'C_F': 330e-6}),
+        ({'inductance_h': 50e-6}, 50e-6, None),
+    ]:
+        proposal = ConfigureIdentification(open_panel=True, changes=patch, start_after_apply=False)
+        result, _ = validate_structure(req, proposal, proposal.changes.model_dump(exclude_unset=True))
+        assert result.inductance_h == fixed and result.circuit_fit_initial == seeds
+    assert req.ui_context.options.circuit_fit_initial == {'C_F': 330e-6, 'rL_ohm': .2}
+
+
+def test_auto_seed_patch_defers_only_the_selected_file_gate_to_browser():
+    req = circuit_fit_request()
+    req.ui_context.mapping.pwm = None
+    req.ui_context.catalog = [{'id': 'csv:test', 'kind': 'csv', 'name': 'target.csv'}]
+    for mapping in ({}, {'pwm': 'target_gate'}):
+        proposal = dict(open_panel=True, start_after_apply=True, changes={'circuit_fit_initial': {'L_H': 50e-6}},
+                        assets={'csv_id': 'csv:test'}, mapping=mapping,
+                        execution_selection={'methods': ['circuit_fit'], 'pwm_sources': ['auto'],
+                                             'method_evidence': 'CircuitFit', 'pwm_evidence': 'auto'})
+        action = configuration.agent_action(req, 'configure_identification', proposal)
+        assert action['start_after_apply'] and action['changes'] == {'circuit_fit_initial': {'L_H': 50e-6}}
+        assert action['assets'] == {'csv_id': 'csv:test'} and action.get('mapping', {}) == mapping
+    for selection in ({'assets': {}, 'mapping': {}}, {'mapping': {'pwm': None}},
+                      {'changes': {'pwm_source': 'controller', 'circuit_fit_initial': {'L_H': 50e-6}}}):
+        with pytest.raises(ValueError, match='measured PWM'):
+            configuration.agent_action(req, 'configure_identification', {**proposal, **selection})
+
+
+@pytest.mark.parametrize('changes,mapping', [
+    ({'circuit_fit_initial': {}}, {}),
+    ({'circuit_fit_initial': {'extra': None}}, {}),
+    ({'circuit_fit_initial': {'L_H': True}}, {}),
+    ({'circuit_fit_initial': {'C_F': 0}}, {}),
+    ({'circuit_fit_initial': {'ESL_H': .11}}, {}),
+    ({'circuit_fit_initial': {'L_H': 50e-6}, 'capacitance_f': 330e-6}, {}),
+    ({'circuit_fit_initial': {'rL_ohm': .1}, 'inductor_resistance_ohm': .2}, {}),
+    ({'circuit_fit_initial': {'C_F': 330e-6}, 'method': 'pann'}, {}),
+    ({'circuit_fit_initial': {'C_F': 330e-6}}, {'pwm': None}),
+])
+def test_incompatible_chat_seeds_never_partially_apply(changes, mapping):
+    req = circuit_fit_request()
+    with pytest.raises(ValueError):
+        configuration.agent_action(req, 'configure_identification', {
+            'open_panel': True, 'start_after_apply': True, 'changes': changes, 'mapping': mapping})
+    assert req.ui_context.options.circuit_fit_initial == {'C_F': 330e-6, 'rL_ohm': .2}
+
+
 def test_seven_parameter_method_matches_ui_and_rejects_conflicting_requests():
     from backend.schemas import FitOptions, Mapping
     req = request('切换七参数模式')

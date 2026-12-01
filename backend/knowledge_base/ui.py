@@ -153,9 +153,9 @@ entry('result-parameters', '预测电感、电容与负载电阻', 'result-l res
 entry('truth', '参数真值对照与计算相对误差', 'truth-comparison truth-l truth-c calculate-parameter-error parameter-error-values',
       '真实电感 真实电容 真值 相对误差 truth relative error',
       '先有选中辨识结果，再填正的真实L(μH)与C(μF)，点计算相对误差；两者均需提供。公式为|预测−真值|/真值×100%。仅用于当前结果评价并随记录保存，不参与训练、不改变估计参数。修改真值后需重新计算，不能凭文件名补造真值。')
-entry('assessment', '留出误差与结果分项判断', 'validation rmse-i rmse-v result-assessment waveform-assessment training-assessment accuracy-assessment',
-      '波形拟合 训练稳定性 参数准确性 留出 RMSE NRMSE assessment validation',
-      '留出电流RMSE单位A、电压RMSE单位V，是预测对同记录后段测量的偏差。波形拟合、训练稳定性、参数准确性分别评价；应用拟合门槛5%，低波形误差不证明参数准确，无独立真值则准确性未验证。训练稳定但拟合未达标应分别描述。')
+entry('assessment', '留出误差与结果分项判断', 'validation rmse-i rmse-v result-assessment waveform-assessment solver-assessment-label training-assessment circuitfit-evidence accuracy-assessment',
+      '波形拟合 求解情况 多起点 训练稳定性 参数准确性 留出 RMSE NRMSE assessment solver validation',
+      '留出电流RMSE单位A、电压RMSE单位V，是预测对同记录后段测量的偏差。CircuitFit 的“求解情况”显示选中的优化起点和达到相近训练误差的起点数。至少两个独立起点达到相近训练误差时，可比较这些解的 L、C 相对极差（极差除以均值）。PANN 单独显示训练稳定性。波形拟合门槛为5%，参数准确性还需真值对照。')
 entry('training-evidence', '查看训练稳定性依据', 'training-evidence training-evidence-list',
       '训练稳定性 依据 收敛 two-window stability evidence',
       '展开读取该结果记录的规则与训练证据。当前two-window-stability-v2比较前后各20轮平均损失及最近20轮参数波动，连续通过3次才确认；最早第42轮，预热不计。稳定是经验判据，不是数学证明或参数准确证明；历史版本按原记录解释，缺证据不猜测。')

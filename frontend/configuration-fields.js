@@ -36,10 +36,19 @@ function identificationReviewFeedback(){
     `${tr('开始时间 (ms)')} = ${$('start-ms').value||tr('自动')}`,`${tr('结束时间 (ms)')} = ${$('end-ms').value||tr('自动')}`];
   settings.push(`${tr('电感与电容寄生电阻')} = ${selected('include-parasitics')}`);
   if($('fit-mode').value==='FULL_STAGE') {
+    const withStarts=usesCircuitFitSeeds();
+    let hasStart=false;
     for(const [, ,id,label,unit] of BuckCircuit.parts){
       const value=$(id).value;
-      settings.push(tr(label)+' = '+(value===''?tr('待辨识'):Number(value)===0?tr('忽略'):value+' '+unit));
+      let status=value===''?tr('待辨识'):Number(value)===0?tr('忽略'):`${tr('固定')} ${value} ${unit}`;
+      const start=$('seed-'+id).value;
+      if(withStarts && value==='' && start!==''){
+        status+=` · ${tr('优化起点')} = ${start} ${unit}`;
+        hasStart=true;
+      }
+      settings.push(tr(label)+' = '+status);
     }
+    if(withStarts && !hasStart)settings.push(tr('优化起点')+' = '+tr('自动'));
   } else if($('include-parasitics').value==='true')settings.push(
     `rL = ${$('inductor-resistance').value || tr('未填写')} Ω`, `rC = ${$('capacitor-esr').value || tr('未填写')} Ω`);
   if($('fit-mode').value!=='LCR')settings.push(`${tr('负载电阻')} = ${$('fixed-r').value} Ω`);
@@ -54,9 +63,22 @@ function identificationReviewFeedback(){
     '\n\n'+tr('核对完成且数据就绪后，点击“开始参数辨识”，或明确回复“开始参数辨识”。本次不会自动启动。');
 }
 const convertedField=(value,scale)=>value===null?'':typeof value==='number'?String(Number((value*scale).toPrecision(15))):String(value);
-function validConfigurationChanges(c){
+function validConfigurationChanges(c,{allowCircuitFitStarts=false}={}){
   if(!c || Array.isArray(c) || typeof c!=='object')return false;
   for(const [key,value] of Object.entries(c)){
+    if(key==='circuit_fit_initial'){
+      if(!allowCircuitFitStarts)return false;
+      if(value===null)continue;
+      if(typeof value!=='object'||Array.isArray(value)||!Object.keys(value).length)return false;
+      for(const [partKey,start] of Object.entries(value)){
+        const part=BuckCircuit.parts.find(([k])=>k===partKey);
+        if(!part)return false;
+        if(start===null)continue;
+        const input=$('seed-'+part[2]);
+        if(!Number.isFinite(start)||start<Number(input.min)/part[5]||start>Number(input.max)/part[5])return false;
+      }
+      continue;
+    }
     if(key==='include_parasitics' && typeof value!=='boolean')return false;
     if(key==='controller_confirmed'){if(typeof value!=='boolean')return false;continue;}
     if(key==='controller'){
@@ -93,7 +115,15 @@ function applyConfigurationChanges(c,{resetConfirmation=false}={}){
     || (c.controller&&Object.entries(c.controller).some(([k,v])=>BuckCircuit.read()[k]!==v));
   if(resetConfirmation || circuitChanged || ['include_parasitics','inductor_resistance_ohm','capacitor_esr_ohm'].some(k=>k in c))$('controller-confirmed').value='no';
   for(const [key,value] of Object.entries(c)){
-    if(key==='controller'){
+    if(key==='circuit_fit_initial'){
+      for(const [partKey,,id,label,unit,scale] of BuckCircuit.parts){
+        if(value!==null && !Object.hasOwn(value,partKey))continue;
+        const input=$('seed-'+id);
+        input.value=convertedField(value===null?null:value[partKey],scale);
+        if(value!==null)labels.push(`${tr(label)} · ${tr('优化起点')} = ${input.value ? input.value+' '+unit : tr('自动')}`);
+      }
+      if(value===null)labels.push(tr('优化起点')+' = '+tr('自动'));
+    }else if(key==='controller'){
       $('controller-parameters').value=JSON.stringify({...BuckCircuit.read(),...value});
       labels.push(...Object.entries(value).map(([k,v])=>`${k} = ${v}`));
     }else if(key==='controller_confirmed'){$('controller-confirmed').value=value?'yes':'no';labels.push(tr(value?'已确认电路配置':'尚未确认电路配置'));}
@@ -211,6 +241,13 @@ async function stageConfigurationExtras(action,context,signal){
     const data=staged.dataset||state.dataset;if(!data)throw new Error('请先选择 CSV。');
     const previous=staged.dataset && (!state.dataset || assets.csv_id?.startsWith('local-csv:'))
       ? {...mappingFromForm(),...data.suggested_mapping}:mappingFromForm();
+    // Auto resolves against the selected CSV. Keep a usable explicit gate
+    // column; a different file may supply or omit a gate of its own.
+    if(staged.dataset && data.sha256!==state.dataset?.sha256 && (action.changes?.pwm_source ?? $('pwm-source').value)==='auto'
+        && !Object.hasOwn(patch,'pwm')
+        && !data.columns.includes(previous.pwm)){
+      previous.pwm=data.suggested_mapping?.pwm ?? null;
+    }
     // Reuse named columns only when they exist in the selected CSV; otherwise require a mapping.
     staged.mapping={...previous,...patch};
     staged.mappingChanged=Object.entries(staged.mapping).some(([key,value])=>state.mapping?.[key]!==value);
