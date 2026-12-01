@@ -15,6 +15,7 @@ from functools import partial
 from collections import OrderedDict, defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Literal
 
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Request, UploadFile
@@ -48,6 +49,7 @@ from . import agent_tasks, harness_runtime
 from pydantic import BaseModel, Field
 from .data import MAX_BYTES, analyze, read_csv, suggest_mapping
 from .identification import identify
+from .fault_diagnosis import FaultDiagnosisRequest, diagnose as diagnose_fault
 from .pann_adapter import available as pann_available
 from .parameter_comparison import with_ground_truth
 from .schemas import AnalysisRequest, ChatRequest, FitRequest
@@ -141,18 +143,19 @@ def get_dataset(identifier, owner):
         return item["data"]
 
 
-def add_dataset(raw, name, owner, *, reference=False, keep_dataset_id=None):
+def add_dataset(raw, name, owner, *, reference=False, reference_purpose="diagnostic", keep_dataset_id=None):
     # Parsing expands CSV bytes into arrays/objects; serialize this peak across
     # uploads and demo requests, including synchronous worker threads.
     if not dataset_parse_slot.acquire(blocking=False):
         raise HTTPException(503, "已有 CSV 正在解析，请稍后重试。")
     try:
-        return _add_dataset(raw, name, owner, reference=reference, keep_dataset_id=keep_dataset_id)
+        return _add_dataset(raw, name, owner, reference=reference, reference_purpose=reference_purpose,
+                            keep_dataset_id=keep_dataset_id)
     finally:
         dataset_parse_slot.release()
 
 
-def _add_dataset(raw, name, owner, *, reference=False, keep_dataset_id=None):
+def _add_dataset(raw, name, owner, *, reference=False, reference_purpose="diagnostic", keep_dataset_id=None):
     try:
         data = read_csv(raw, name)
     except UnicodeDecodeError as exc:
@@ -167,7 +170,9 @@ def _add_dataset(raw, name, owner, *, reference=False, keep_dataset_id=None):
         pinned = {j['dataset_id'] for j in jobs.values() if j.get('status') in {'queued','running'}}
         if keep_dataset_id:
             pinned.add(keep_dataset_id)
-        owned = [k for k,v in datasets.items() if v['owner']==owner and bool(v.get('reference'))==reference]
+        owned = [k for k, v in datasets.items()
+                 if v["owner"] == owner and bool(v.get("reference")) == reference
+                 and (not reference or v.get("reference_purpose", "diagnostic") == reference_purpose)]
         previous = None
         if len(owned) >= (1 if reference else 2):
             previous = next((key for key in owned if key not in pinned), None)
@@ -178,7 +183,8 @@ def _add_dataset(raw, name, owner, *, reference=False, keep_dataset_id=None):
             raise HTTPException(503, "服务器数据容量已满，请删除不用的数据或稍后重试。")
         if previous:
             del datasets[previous]
-        datasets[identifier] = {"owner": owner, "data": data, "csv_zlib": packed_csv, "created": time.time(), "size": size, "reference": reference}
+        datasets[identifier] = {"owner": owner, "data": data, "csv_zlib": packed_csv, "created": time.time(),
+                                "size": size, "reference": reference, "reference_purpose": reference_purpose}
     return {"dataset_id": identifier, "filename": data.name, "columns": list(data.frame.columns),
             "rows": len(data.frame), "sha256": data.sha256, "suggested_mapping": suggest_mapping(data)}
 
@@ -202,14 +208,17 @@ def health():
 
 
 @app.post("/api/datasets")
-async def upload(file: UploadFile = File(...), owner: str = Depends(session), reference: bool = False, keep_dataset_id: str | None = None):
+async def upload(file: UploadFile = File(...), owner: str = Depends(session), reference: bool = False,
+                 keep_dataset_id: str | None = None, reference_purpose: Literal["diagnostic", "fault"] = "diagnostic"):
     throttle(owner, "upload", 8)
     try:
+        if reference_purpose == "fault" and not reference:
+            raise HTTPException(422, "故障参考波形需要 reference=true。")
         if not (file.filename or "").lower().endswith(".csv"):
             raise HTTPException(422, "请上传 .csv 文件。")
         raw = await read_csv_upload(file)
         return await run_in_threadpool(add_dataset, raw, Path(file.filename).name, owner,
-                                       reference=reference, keep_dataset_id=keep_dataset_id)
+                                       reference=reference, reference_purpose=reference_purpose, keep_dataset_id=keep_dataset_id)
     finally:
         await file.close()
 
@@ -302,6 +311,17 @@ def download_csv(identifier: str, owner: str = Depends(session)):
         get_dataset(identifier, owner)
         packed_csv = datasets[identifier]["csv_zlib"]
     return Response(zlib.decompress(packed_csv), media_type="text/csv", headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/fault-diagnosis")
+def fault_diagnosis_route(body: FaultDiagnosisRequest, owner: str = Depends(session)):
+    throttle(owner, "fault-diagnosis", 12)
+    current = get_dataset(body.dataset_id, owner)
+    reference = get_dataset(body.reference_dataset_id, owner)
+    try:
+        return diagnose_fault(current, body.mapping, reference, body.reference_mapping)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 @app.post("/api/analyze")

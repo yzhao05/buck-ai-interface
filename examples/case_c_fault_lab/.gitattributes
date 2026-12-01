@@ -1,0 +1,7 @@
+*.py text eol=lf
+# PLECS keeps a trailing space after the closing brace of a serialized block.
+# Preserve the native model text used for the experiment fingerprints.
+*.plecs text eol=lf whitespace=-blank-at-eol
+*.json text eol=lf
+*.md text eol=lf
+samples/*.csv.gz -filter -diff -merge -text

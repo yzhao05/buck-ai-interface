@@ -1,0 +1,14 @@
+/samples/*.csv
+/reference/
+/calibration/
+/calibration_late/
+/blind/
+/blind_phase/
+/browser*/
+/legacy/
+/waveform_index.sqlite3*
+/predictions_*.json
+/calibration_evidence.json
+/calibration_library.json
+/switch_models.json
+/实验结果.md

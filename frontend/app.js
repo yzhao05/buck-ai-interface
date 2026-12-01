@@ -286,6 +286,7 @@ function prepareControllerDefaults() {
   }
 }
 function controls() {
+  BuckFault.refresh();
   const full = $("fit-mode").value === "FULL_STAGE";
   ui($("pwm-source").querySelector('[value="controller"]'), full ? "模型闭环 · RC 补偿与 PWM" : "三列 CSV · 已知控制器重建");
   const jointParasitics = full || $("fit-mode").value === "LC_RL_RC";
@@ -1872,6 +1873,7 @@ document.addEventListener("buck-language-change",()=>{ $("chart-tooltip").hidden
 window.addEventListener("pagehide",persistConversation);
 new ResizeObserver(()=>drawCharts()).observe($("current-chart"));
 $("conversation-panel").classList.add("is-empty");
+BuckFault.bind();
 controls();void (async()=>{await initializeHistory();if(await connect()){
   const reopened=await synchronizeArchive({preferRemote:true,currentFirst:true});
   if(!reopened){

@@ -40,6 +40,13 @@ entry('csv-clear', '清除当前数据 ×', 'clear-data file-info',
 entry('mapping', '信号与单位映射及应用并检查数据', 'mapping-details map-time map-current map-voltage map-pwm time-unit current-unit voltage-unit apply-mapping',
       '列映射 时间列 电流列 电压列 PWM列 单位 mapping time current voltage units apply',
       '时间、电感电流、输出电压下拉框指定 CSV 的对应列；PWM 可不选，选中时必须是实际 0/1 开关状态而不是占空比。时间单位 s/ms/us/ns，电流 A/mA，电压 V/mV，应匹配文件原始数值。修改映射后需点击“应用并检查数据”，才重新校验、换算和显示统计；未应用时映射不可用于辨识。此按钮不启动辨识。')
+entry('fault-diagnosis', '波形下方的器件故障检测与健康参考对照',
+      'fault-panel fault-choose fault-file fault-map fault-time fault-current fault-voltage fault-pwm fault-time_unit fault-current_unit fault-voltage_unit fault-run',
+      'MOSFET 开路 短路 电感 电容 二极管 负载突变 故障定位 原因 异常起点 健康波形 fault detection short open healthy reference measured gate',
+      '先导入待测 CSV，在波形下方展开「器件故障检测」，选择同工况、同初态的健康参考 CSV。两份记录均应从启动开始，前五个开关周期应健康。'
+      '分别核对时间、绕组电流、输出端电压、实际门极 PWM 四列及单位，点击「对比波形并检测故障」，即可查看异常起点和候选解释。'
+      '可单独使用此功能。PANN 拟合误差和「需复核」评价只反映参数拟合。故障候选来自工况 C 的 PLECS 标定，依赖健康参考特征和异常后数据长度。'
+      '正常负载改变也会引起波形变化；门极驱动丢失与栅源钳低等效时会同时列出。', 'frontend/fault-diagnosis.js')
 entry('identification-panel', '进入参数辨识 / 退出辨识', 'enter-identification leave-identification identification-content identification-form',
       '进入 退出 参数辨识 基本信息 enter leave identification',
       '进入参数辨识打开左侧参数表单和右侧分析区域；退出辨识收起辨识界面。这些按钮切换界面，不等于开始计算或取消已提交的任务。真正计算使用“开始参数辨识”。')

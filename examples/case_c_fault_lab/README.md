@@ -1,0 +1,63 @@
+# Buck 工况 C 的器件故障实验
+
+这个实验在同一组非理想 Buck 参数下逐次注入电感、电容、MOSFET、驱动和续流二极管故障。共 15 个故障、1 个全健康对照和 1 个正常负载阶跃。在网页上诊断时，输入待测 CSV 和独立健康参考 CSV，两者都要映射时间、绕组电流、输出端电压和实际 T1 门极。
+
+## 用已有波形测试网页
+
+在本目录运行以下命令解压三条原生 PLECS 记录。Python 自带 gzip，解压这三份样本无需 PLECS。
+
+```sh
+python -m gzip -d samples/healthy_C.csv.gz samples/Run_1a95006e7b.csv.gz samples/Run_1f7974f0ac.csv.gz
+```
+
+将解压的 `Run_*.csv` 上传到 Buck 网页，在「器件故障检测」中选择 `healthy_C.csv` 作为参考。确认两份记录都将四列映射为 `time`（s）、`iL`（A）、`vo`（V）、`pwm`（0/1），然后点「对比波形并检测故障」。
+
+| 记录 | 模型操作 | 原始 CSV SHA-256 |
+|---|---|---|
+| [healthy_C.csv.gz](samples/healthy_C.csv.gz) | 独立健康参考 | `cd0ad1a35023faaaf35c588bcb3e3eb1b53d15206efa1a63ee5d939baba5afab` |
+| [Run_1a95006e7b.csv.gz](samples/Run_1a95006e7b.csv.gz) | 403 µs 将 MOSFET 漏源两端经 0.05 Ω 旁路 | `4cefca33414bb34a02fa51c197c87898c39508ac0f8d0f27067aadbe7d9e900e` |
+| [Run_1f7974f0ac.csv.gz](samples/Run_1f7974f0ac.csv.gz) | 403 µs 将 MOSFET 主通道串入 100 kΩ，保留体二极管 | `46168945cba524209c90bab27d420c49a99f8d4e2d23d3978b55dee6295ef524` |
+
+## 打开或重新生成 17 个 PLECS 模型
+
+可以直接在 PLECS 中打开[模型目录](models/)的文件。[模型接线、注入强度与等效边界](模型接线与等效边界.md)逐项链接到可运行的原理图。如需从同一工况 C 模板重新生成或核对模型，在仓库 Python 虚拟环境中进入本目录并执行以下命令。
+
+```sh
+python passive_models.py
+python switch_models.py
+```
+
+程序读取[工况 C 基准](source/Buck_PANN_Transfer_C_MeasuredPWM.plecs)，逐个与现有模型核对，缺少的文件会生成，已人工修改的文件会保留并报错。各模型使用相同的 28 V、100 kHz、6 Ω、82 µH、470 µF 基准和 2 ns 内部步长，默认仿真到 800 µs。
+
+## 复跑标定和两批盲测
+
+使用已安装仓库依赖的 Python 环境及具有可用许可证的 PLECS Standalone。本例在 PLECS 4.9 上验证。启动 PLECS，在首选项启用本机 XML-RPC 并使用端口 1080。保持 PLECS 开启，在本目录执行：
+
+```sh
+python batch_plecs.py --all
+python batch_plecs.py --all --verify
+python calibrate.py case_key.json calibration_library.json
+python verify_blind.py predict
+python verify_blind.py report
+```
+
+批处理生成一份独立参考，再为每个模型生成两份标定和两份盲测，共 69 份 CSV。每次原生仿真有 400,001 个采样点；导出保留固定的 100 ns 网格、启动、实际门极边沿和共同事件时间窗。索引记录各份 CSV 的模型、导出器、时刻设置及 SHA-256。再次运行会核对已有证据，配置或原始文件变化会报错。
+
+两组标定在 343 µs 和 463 µs 注入，早期 MOSFET 主通道开路改在 344 µs，以避开 343 µs 的原生求解器过零失败。两组盲测分别使用 403 µs 和 428 µs。预测使用当前后端随附的 [工况 C 特征库](../../backend/assets/buck_fault_signatures.json)，先对匿名文件推断，报告阶段才读取[答案表](case_key.json)对照。重新标定的候选库单独保存为 `calibration_library.json`，可与应用使用的库核对。结果写入本目录的 `实验结果.md`，包含逐项检测状态、起点和候选。
+
+## 用 Chrome 复核 403 µs 组
+
+在仓库根目录按项目的浏览器测试配置安装 Playwright Core，启动同一份代码的本地 Buck 网页。验证脚本会在 Chrome 中逐份上传 CSV，核对服务器接收的文件摘要、提交的两份数据集 ID，并保存实际诊断响应与页面文字。
+
+```sh
+npm install --prefix .tmp/browser playwright-core@1.64.1
+cd examples/case_c_fault_lab
+node browser_batch.cjs --url http://127.0.0.1:8000 --out browser
+python verify_blind.py report --browser-dir browser --require-browser
+```
+
+默认读取前述批处理生成的 `blind/` 与 `reference/healthy_C.csv`，使用本机 Chrome，可用 `CHROME_PATH` 指定浏览器程序。切换服务端口时改 `--url`，保存新一批记录时改 `--out`。输出记录中的标定摘要来自运行脚本的检出目录，请启动同一检出目录的网页服务。若只想复核随包的两份 MOSFET 样本，先解压，再运行 `node browser_batch.cjs --input samples --reference samples/healthy_C.csv --out browser_smoke`。全组报告的严格核验要求 17 份网页记录。
+
+原 PANN 的可选对照使用 `python check_existing.py <仓库根目录> <盲测CSV> <输出JSON>`，依赖项目的 PyTorch 环境。将各记录保存为 `legacy/Run_*.json` 后重新生成报告即可并列比较。
+
+这个验证覆盖工况 C 的单故障、无额外噪声仿真。开短路按有限阻抗实现。驱动丢失与栅源钳低等效可能产生相同的四列数据，网页会保留多个候选。

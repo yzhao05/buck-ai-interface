@@ -6,8 +6,8 @@
   <title>Buck Lab · AI 实验工作台</title>
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./styles.css">
-  <link rel="stylesheet" href="./workspace.css?v=pane-scroll-20261110">
-  <script src="./config.js" defer></script><script src="./i18n.js?v=pwm-denoise-20261027" defer></script><script src="./vendor/markdown-it-15.0.3.min.js" defer></script><script src="./markdown.js" defer></script><script src="./attachments.js" defer></script><script src="./circuit.js" defer></script><script src="./experiments.js" defer></script><script src="./analyses.js" defer></script><script src="./chat-images.js" defer></script><script src="./history.js" defer></script><script src="./sync.js" defer></script><script src="./csv-library.js" defer></script><script src="./configuration-fields.js" defer></script><script src="./identification-plan.js" defer></script><script src="./report-files.js" defer></script><script src="./agent-harness.js" defer></script><script src="./app.js" defer></script>
+  <link rel="stylesheet" href="./workspace.css?v=fault-diagnosis-1">
+<script src="./config.js" defer></script><script src="./i18n.js?v=fault-diagnosis-1" defer></script><script src="./vendor/markdown-it-15.0.3.min.js" defer></script><script src="./markdown.js" defer></script><script src="./attachments.js" defer></script><script src="./circuit.js" defer></script><script src="./experiments.js" defer></script><script src="./analyses.js" defer></script><script src="./chat-images.js" defer></script><script src="./history.js" defer></script><script src="./sync.js" defer></script><script src="./csv-library.js" defer></script><script src="./configuration-fields.js" defer></script><script src="./identification-plan.js" defer></script><script src="./report-files.js" defer></script><script src="./agent-harness.js" defer></script><script src="./fault-diagnosis.js" defer></script><script src="./app.js?v=fault-diagnosis-1" defer></script>
 </head>
 <body>
 <input type="hidden" id="controller-image-name" value="">
@@ -182,6 +182,34 @@
           <div class="chart-caption"><span id="chart-caption"></span><span>时间 / ms</span></div>
         </div>
       </section>
+      <details class="card fault-card" id="fault-panel" hidden>
+        <summary>器件故障检测</summary>
+        <p class="field-note"><span>待检测 CSV</span> · <span id="fault-subject-name"></span></p>
+        <p class="field-note">选用相同 Buck 电路、输入、初态和初始负载的健康记录。两份记录都要从启动开始，包含实际门极 PWM 和事件前的健康波形。</p>
+        <p class="field-note">候选原因按波形与工况 C 校准记录的相似程度给出。其他工况的定位能力尚未验证。异常时刻是首次可见变化的估计值。</p>
+        <div class="fault-actions">
+          <button type="button" class="button subtle small" id="fault-choose">选择健康参考 CSV</button>
+          <input type="file" id="fault-file" accept=".csv,text/csv" hidden>
+          <span id="fault-reference-name"></span>
+        </div>
+        <details class="mapping" id="fault-map" hidden>
+          <summary>健康参考的列与单位</summary>
+          <div class="mapping-fields">
+            <label>时间列<select id="fault-time"></select></label>
+            <label>电感电流列<select id="fault-current"></select></label>
+            <label>输出电压列<select id="fault-voltage"></select></label>
+            <label>实际门极 PWM 列<select id="fault-pwm"></select></label>
+            <div class="three-fields">
+              <label>时间单位<select id="fault-time_unit"><option>s</option><option>ms</option><option>us</option><option>ns</option></select></label>
+              <label>电流单位<select id="fault-current_unit"><option>A</option><option>mA</option></select></label>
+              <label>电压单位<select id="fault-voltage_unit"><option>V</option><option>mV</option></select></label>
+            </div>
+          </div>
+        </details>
+        <button type="button" id="fault-run" class="button secondary small" disabled>对比波形并检测故障</button>
+        <p id="fault-status" class="field-note" role="status"></p>
+        <div id="fault-result" hidden aria-live="polite"></div>
+      </details>
       <section class="card results-card" id="results-card" hidden>
         <div class="card-heading"><div class="result-title"><div class="result-title-row"><h2>参数辨识</h2><button type="button" id="toggle-result-library" class="section-toggle" aria-label="查看本会话辨识记录" title="查看本会话辨识记录" aria-expanded="false" aria-controls="result-library-menu">⌄</button></div><p>物理模型计算 · 同记录后段验证</p><p id="selected-result-name" hidden></p></div><span id="result-badge" class="badge">等待计算</span></div>
         <input id="selected-result" type="hidden" value="">

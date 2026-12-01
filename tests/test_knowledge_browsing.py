@@ -7,6 +7,7 @@ import pytest
 
 from backend import chat
 from backend.knowledge import DOCUMENTS, list_knowledge, read_knowledge, retrieve
+from backend.knowledge_base.ui import UI_DOCUMENTS
 from backend.schemas import ChatRequest
 from test_agent_knowledge import fake_provider, no_execution, run
 
@@ -27,7 +28,8 @@ def test_catalogue_pages_cover_every_document_once_without_full_text():
         offset = page['next_offset']
     assert ids == [d['id'] for d in DOCUMENTS]
     categories = [list_knowledge(category=category, limit=100) for category in ('method', 'formula', 'ui')]
-    assert [p['total'] for p in categories] == [9, 27, 62]
+    assert [p['total'] for p in categories] == [9, 27, len(UI_DOCUMENTS)]
+    assert {d['id'] for d in categories[2]['entries']} == {d['id'] for d in UI_DOCUMENTS}
     manual_ids = {d['id'] for d in DOCUMENTS if d.get('kind') == 'manual'}
     assert list_knowledge(category='manual')['total'] == len(manual_ids)
     assert set(ids) == manual_ids | {d['id'] for page in categories for d in page['entries']}

@@ -413,3 +413,16 @@ html[lang="en"] .result-actions { flex-wrap: wrap; }
 .compose-collapsed .compose-bottom > :not(#send-chat) { display: none; }
 .compose-collapsed #send-chat { grid-column: 4; }
 .chat-compose.compose-collapsed .compose-attachments { display: block; grid-column: 3; height: 32px; padding: 0 4px; white-space: nowrap; color: var(--teal); font-size: 12px; border-radius: 6px; }
+
+.fault-card{padding:15px 18px}
+.fault-card>summary{cursor:pointer;font-size:15px;font-weight:650;color:var(--ink)}
+.fault-card[open]>summary{margin-bottom:9px}
+.fault-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:10px 0}
+#fault-reference-name,#fault-subject-name{font-size:12px;overflow-wrap:anywhere}
+#fault-map{margin:10px 0}
+#fault-status:empty{display:none}
+#fault-result{margin-top:12px;padding:12px;background:var(--bg);border-radius:8px;font-size:13px}
+#fault-result>p{margin:4px 0}
+#fault-result dl{display:grid;grid-template-columns:minmax(82px,auto) 1fr;gap:4px 12px;margin:8px 0 0}
+#fault-result dt{color:var(--muted)}
+#fault-result dd{margin:0;overflow-wrap:anywhere}

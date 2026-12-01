@@ -1,0 +1,53 @@
+{
+  "Fault_CapOpen": {
+    "code": "capacitor_open"
+  },
+  "Fault_CapLeak": {
+    "code": "capacitor_leakage"
+  },
+  "Fault_CapShort": {
+    "code": "capacitor_short"
+  },
+  "Fault_WindingOpen": {
+    "code": "winding_open"
+  },
+  "Fault_ShortedTurns": {
+    "code": "shorted_turns"
+  },
+  "Fault_CoreDamage": {
+    "code": "core_damage"
+  },
+  "Fault_CapLoss": {
+    "code": "capacitance_loss"
+  },
+  "Fault_ESR": {
+    "code": "capacitor_esr"
+  },
+  "Fault_Intermittent": {
+    "code": "intermittent_contact"
+  },
+  "CaseC_Healthy": {
+    "code": "healthy"
+  },
+  "CaseC_LoadStep": {
+    "code": "output_load_step"
+  },
+  "CaseC_MOSShort": {
+    "code": "mosfet_short"
+  },
+  "CaseC_MOSOpen": {
+    "code": "mosfet_open"
+  },
+  "CaseC_GateLost": {
+    "code": "gate_drive_loss"
+  },
+  "CaseC_GateSourceFault": {
+    "code": "gate_source_damage"
+  },
+  "CaseC_DiodeOpen": {
+    "code": "diode_open"
+  },
+  "CaseC_DiodeShort": {
+    "code": "diode_short"
+  }
+}

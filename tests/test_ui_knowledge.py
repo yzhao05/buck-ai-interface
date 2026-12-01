@@ -50,6 +50,7 @@ def test_all_html_and_generated_circuit_controls_have_help():
 
 @pytest.mark.parametrize('query,expected', [
     ('前端每个面板怎么用，工作台总览', 'overview'),
+    ('器件故障检测 如何比较健康参考和实际门极 PWM', 'fault-diagnosis'),
     ('应用并检查数据会开始辨识吗', 'mapping'),
     ('恢复默认图和恢复默认参数有什么区别', 'circuit-image'),
     ('训练轮数这个参数怎么填', 'pann-epochs'),
