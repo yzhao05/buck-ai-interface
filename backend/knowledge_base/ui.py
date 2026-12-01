@@ -65,13 +65,13 @@ entry('fit-mode', '辨识目标 LC / LCR / LC_RL_RC / FULL_STAGE 与已知负载
 entry('method', '计算方法：开关电路波形拟合 / PANN / 抗噪加权积分',
       'fit-method method-hint pann-settings circuit-fit-seeds seed-stage-l seed-inductor-resistance seed-stage-cw seed-stage-c seed-capacitor-esr seed-stage-esl seed-stage-ron',
       '计算方法 PANN 加权积分 weighted_integral method PyTorch 灰色 CircuitFit 优化初值 starting values multistart',
-      'FULL_STAGE 选用 CircuitFit 并回放实测 PWM 时，若 L 和 C 都待估，可在初值设置中为未知器件填写拟合起点，留空使用自动起点。已知值和忽略项在电路参数栏设置。程序比较多个起点的训练误差，显示选中解和自定义起点的结果。选择 PANN 时映射实测门极、L/C 留空，负载固定，五项寄生分别留空估计或填写固定值，按模型上电初态连续预测。简化模型的抗噪加权积分直接输出端点零权重积分估计，不做PANN微调，无需PyTorch。PANN以积分估计为初值继续优化参数与状态，需要后端PyTorch可用；不可用时选项禁用。PANN不保证更准确。切换方法会显示/隐藏PANN专属设置。')
+      'FULL_STAGE 选用 CircuitFit 并回放实测 PWM 时，若 L 和 C 都待估，可在初值设置中为未知器件填写拟合起点，留空使用自动起点。已知值和忽略项在电路参数栏设置。程序比较多个起点的训练误差，显示选中解和自定义起点的结果。选择 PANN 时映射实测门极、L/C 留空，负载固定，五项寄生分别留空估计或填写固定值，按模型上电初态连续预测。完整非理想 PANN 仅辨识 L/C 时使用积分初值和 Adam，同时辨识寄生项时以训练段电压、电荷平衡初始化并用阻尼 Gauss–Newton 联合训练。简化模型的抗噪加权积分直接输出积分估计，无需 PyTorch。简化 PANN 以积分估计为初值继续优化参数与状态，需要后端PyTorch可用；不可用时选项禁用。PANN不保证更准确。切换方法会显示/隐藏PANN专属设置。')
 entry('pann-state', 'PANN 窗口初值', 'pann-state', '窗口初值 联合估计 固定测量初值 pann_initial_state initial state',
       '联合估计从含噪训练数据优化窗口初始电流/电压，另有50轮状态预热；固定测量初值把每个训练窗口起点的测量值作为初始条件，是对照选项。仅适用于简化 PANN。留出验证连续运行，不逐窗口重置状态，也不以干净参考选初值。')
 entry('pann-window', 'PANN 窗口长度', 'pann-cycles', '窗口长度 自动 训练噪声 pann_window_cycles window length',
       '自动按训练噪声选择，或明确1/2/3个开关周期。用于简化 PANN 训练窗口，不是总辨识区间，也不是去噪窗口。更长不一定更准确；加权积分方法不使用该PANN设置。')
 entry('pann-epochs', 'PANN 训练轮数', 'pann-epochs', '轮数 训练 epochs training iterations',
-      '界面10～300，默认200，控制PANN训练轮数；简化模型联合优化窗口初值时另有50轮预热；完整非理想模型从上电状态连续训练。当前训练按轮数执行，没有训练墙钟时间上限。增加轮数不保证参数更准；积分方法不使用此值。')
+      '界面10～300，默认200，控制PANN训练轮数；简化模型联合优化窗口初值时另有50轮预热；完整非理想模型从上电状态连续训练。L、C 和寄生项联合估计时，所填轮数为上限，下一步更新达到数值精度时提前结束，结果中记录实际轮数和停止原因。增加轮数不保证参数更准；积分方法不使用此值。')
 entry('interval', '开始时间 / 结束时间', 'start-ms end-ms', '区间 起点 终点 时间 start_s end_s interval ms',
       '界面单位ms，后端为秒；留空使用可用数据的对应端点。选择恒定负载且有效的辨识区间，必须开始早于结束。重建模式要求从0开始并结束于1ms前，示例建议0～0.8ms。图上拖动缩放不是修改此处辨识区间。')
 entry('train-fraction', '训练区间占比', 'train-fraction train-label', '训练 留出 验证 比例 train_fraction split heldout',

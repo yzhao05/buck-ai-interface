@@ -95,6 +95,15 @@ def test_missing_evidence():
     assert len(out['trajectory'])<=81
 
 
+def test_joint_pann_diagnostic_evidence_preserves_actual_training_stop():
+    summary = dict(epochs=200, completed_epochs=35, stop_reason='numerical_stationarity',
+                   optimizer='damped_gauss_newton', accepted_updates=12)
+    row = dict(epoch=35, loss=1e-15, Cw_F=30e-12, ESL_H=15e-9)
+    out = evidence({'diagnostics': {'pann': {**summary, 'epoch_history': [row]}}})
+    assert out['training_run'] == summary
+    assert out['trajectory'] == [row]
+
+
 @pytest.mark.parametrize('message,thinking',[('怎么上传 CSV',True),('为什么 C 误差很大',True),('比较两次实验',True)])
 def test_thinking_and_reasoning_replay(monkeypatch,message,thinking):
     monkeypatch.setenv('DEEPSEEK_API_KEY','mock')

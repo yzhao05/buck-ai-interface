@@ -86,7 +86,8 @@ def evidence(result):
     if not result or result.get('error'):
         return {'status': 'unavailable', 'error': '没有匹配的当前结果。'}
     diag = result.get('diagnostics', {})
-    history = diag.get('pann', {}).get('epoch_history', [])
+    training = diag.get('pann', {})
+    history = training.get('epoch_history', [])
     stride = max(1, (len(history)+79)//80)
     sampled = history[::stride]
     if history and sampled[-1] != history[-1]:
@@ -95,6 +96,8 @@ def evidence(result):
             'trajectory': sampled, 'recorded_epochs': len(history), 'sample_stride': stride,
             'missing': [] if history else ['逐轮损失与参数轨迹未记录，不能推断训练过程'],
             'diagnostics': {k: v for k, v in diag.items() if k != 'pann'},
-            'convergence': diag.get('pann', {}).get('convergence'),
+            'training_run': {k: training[k] for k in ('optimizer', 'epochs', 'completed_epochs', 'stop_reason',
+                             'trainable_parameters', 'waveform_seeded_parameters', 'accepted_updates') if k in training},
+            'convergence': training.get('convergence'),
             'residuals': result.get('measurement_diagnostics'),
             'metrics': result.get('metrics'), 'parameter_comparison': result.get('parameter_comparison')}

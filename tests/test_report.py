@@ -78,6 +78,23 @@ def test_readable_report_values_language_and_provenance(snapshot, language):
     assert snapshot == original
 
 
+@pytest.mark.parametrize("language,completed,stop", [
+    ("zh", "实际完成轮数", "下一步更新已小于数值精度"),
+    ("en", "Completed epochs", "The next update is below numerical precision"),
+])
+def test_full_stage_pann_reports_actual_stop(snapshot, language, completed, stop):
+    snapshot["language"] = language
+    result = snapshot["result"]
+    result["options"].update(mode="FULL_STAGE", pwm_source="measured", epochs=200)
+    result["diagnostics"] = {"pann": {"completed_epochs": 35, "stop_reason": "numerical_stationarity"}}
+    result["review_reasons"] = [{"code": "pwm_edge_resolution"}, {"code": "pann_insufficient_history"}]
+    reader = PdfReader(BytesIO(build_pdf(ReportRequest.model_validate(snapshot))))
+    text = " ".join(" ".join(page.extract_text().split()) for page in reader.pages)
+    assert f"{completed} 35" in text
+    assert stop in text
+    assert ("已达到请求轮数" if language == "zh" else "Requested epoch count reached") not in text
+
+
 @pytest.mark.parametrize("language", ["zh", "en"])
 def test_stability_assessment_in_pdf(snapshot, language):
     from backend.convergence import assess_training

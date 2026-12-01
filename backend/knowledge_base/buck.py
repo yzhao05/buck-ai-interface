@@ -6,6 +6,7 @@ The numerical identification implementation is unchanged by this corpus.
 
 SOURCES = {
     "full-stage-pann": {"title": "完整非理想 PANN 的实测门极回放与联合参数优化", "path": "backend/pann_full_stage.py", "url": None},
+    "full-stage-gate": {"title": "联合训练中实测门极翻转时刻的处理", "path": "backend/pann_gate_timing.py", "url": None},
     "full-stage-fit": {"title": "七参数开关电路拟合与可辨识性检查", "path": "backend/full_stage.py", "url": None},
     "local-plecs": {"title": "本地 PLECS 模型连接与参数证据", "path": "backend/knowledge_base/model_evidence.json", "url": None},
     "local-fitter": {"title": "本项目积分辨识与连续前向验证实现", "path": "backend/identification.py", "url": None},
@@ -38,11 +39,11 @@ vo 对地连接 C1、固定负载 R，以及经 S1 接入的 R5。
 控制级：vo—R1—va—(R2 || C2)—vm；vm—R4—地；vm—C3—vb—R3—vop。
 运放：正输入 Vref，负输入 vm，输出 vop；vop → Gain → Saturation → PWM → T1。
 完整状态：x = [iL, vo, x2, x3]^T，x2=va-vm，x3=vb-vm。
-实测 PWM 模式：功率级状态 x_p = [iL, vo]^T，以实测 q(t) 驱动，忽略反馈取样支路。
+简化模型实测 PWM 模式：功率级状态 x_p = [iL, vo]^T，以实测 q(t) 驱动，忽略反馈取样支路。
 已知控制器重建模式：训练段重建 q(t) 与 isense，固定已知 R 辨识 L/C；验证联立完整四状态自主运行。""",
       """功率公式包括开关分段、CCM/DCM、稳态、纹波、应力、寄生、平均模型和小信号；控制公式包括有限增益运放 KCL、补偿网络、PWM、限幅、闭环及离散扩展；辨识公式包括积分回归与验证指标。
 Case16A/B 使用上述闭环网络；独立的 Case17 固定占空比模型删除了反馈和切换负载。知识库中的模型值只能解释明确指定的参考模型，不能当作新 CSV 的辨识结果。
-界面提供抗噪加权积分与 PANN 两种方法，均按所选 PWM 来源使用对应模型；控制器重建须先确认接线、参数、时钟与初态，不辨识控制器参数。""",
+简化模型提供抗噪加权积分与 PANN。七参数功率级支持开关电路波形拟合和实测门极 PANN，见 buck-nonideal。简化模型的控制器重建须先确认接线、参数、时钟与初态，不辨识控制器参数。""",
       ["local-plecs", "plecs-demo", "pe-gpt"]),
 entry("buck-symbols", "符号、单位与电流方向 / Symbols and units",
       "符号 单位 定义 方向 symbols units definitions lcr esr",
@@ -137,7 +138,7 @@ EL=L iL^2/2；EC=C vC^2/2。""",
       ["ti-sizing", "infineon-loss"]),
 entry("buck-nonideal", "非理想 Buck 接线、绕组寄生电容与输出 ESL / Nonideal power stage",
       "esr esl dcr 寄生 绕组 电容 电感 内阻 压降 非理想模型 体二极管 自谐振 cw ron vf parasitic nonideal winding buck_with_parasitics",
-      "buck_with_parasitics.plecs 的七参数模式 FULL_STAGE 从模型上电初态按固定内部步长运行，使用 CSV 的绕组电流与输出端电压拟合 L、rL、Cw、C、rC、ESL、Ron，负载固定。逐项留空则估计，正数为已知，0 忽略。L=0 对应短接理想绕组，C=0 对应断开输出电容支路。低带宽数据可能无法分离小寄生量。",
+      "buck_with_parasitics.plecs 的七参数模式 FULL_STAGE 从模型上电初态按固定内部步长运行，使用 CSV 的绕组电流与输出端电压拟合 L、rL、Cw、C、rC、ESL、Ron，负载固定。CircuitFit 逐项留空估计、正数固定、0 忽略。PANN 需要实测门极且 L、C 留空，寄生项可分别固定或留空估计。CircuitFit 中 L=0 对应短接理想绕组，C=0 对应断开输出电容支路。低带宽数据可能无法分离小寄生量。",
       """SW 到 vo 有两条并联支路：L1（主电感 L）与 R6（绕组电阻 rL）串联；C4（绕组电容 Cw）跨接在整条串联支路两端。
 vo 经 L2（电容串联电感 ESL）、R7（电容串联电阻 rC）和 C1（输出电容 C）串联回地。D2 的阳极接 SW、阴极接 Vin，D1 的阳极接地、阴极接 SW。
 取 vW=vSW−vo，绕组支路电流 iL 从 SW 流向 vo，则 vW=L1·diL/dt+rL·iL，iCw=Cw·dvW/dt。
@@ -156,9 +157,10 @@ CCM 小纹波稳态：Vo≈d Vin-(1-d)Vf-Io[rL+d Ron+(1-d)rD]。
 CircuitFit 回放实测门极时，从训练段时间戳选择回放步长。当所有时间戳对齐到默认步长的一半、且含相邻默认刻度之间的样点时，计算步长减半。其余情况下采用默认步长。留出段沿用训练步长。
 CircuitFit 回放实测门极且 L、C 均未知时，可为待估器件填写搜索范围内的正数初值。程序另外采用默认量级、不同寄生初值和训练波形积分给出的 L/C 起点交叉拟合。积分初值不可用时改用预设比例。必要时独立改变绕组寄生电容 Cw 或电容 ESL 起点再拟合。优化使用时间网格与开关边沿附近的样本，收敛候选在每一行原始训练样本上计算归一化加权残差并按此选解。observations 为优化行数，scoring_observations 为评分行数。留出段只用于检验连续预测。
 闭环和实测门极的多初值诊断 multistart 都记录各起点的训练误差。至少两个不同起点达到相近的训练误差时，parameter_span_pct 给出这些解中每个待估器件的极差占均值的百分比。超过 5% 的器件列入 weak_parameters，L 和 C 的相对极差均不超过 5% 时记为 lc_consensus。参数真实误差需另有真值验证。
-完整非理想 PANN 使用实测 T1 门极，联合训练 L、C 及各个留空寄生项的对数，负载与已填写的寄生项固定。训练段加权积分初始化 L、C，未知寄生项采用通用初值，每次预测从模型上电初态回放，以功率级求解器的固定内部步长求解上述开关电路。Adam 使用中心差分波形灵敏度更新参数，以训练段电流和端电压的归一化时间加权平方误差选轮次。留出段沿同一状态轨迹连续预测，仅用于评分。
+完整非理想 PANN 从上电状态回放实测 T1 门极。只辨识 L、C 时沿用加权积分初值和 Adam。联同寄生项辨识时，使用训练段开关电平稳定区的绕组电压平衡估计 L、rL、Ron，并从端电压、输出支路电流及其电荷积分估计 C、rC。近似关系 vo ≈ vC(0) + Q/C + rC·iC 仅用于初值。记录从上电开始且有足够样本时，用前 1.5 个开关周期的波形校准未知 Cw、ESL。随后用完整开关方程的中心差分灵敏度和阻尼 Gauss–Newton 更新全部待估参数的对数，仅接受能降低训练段电流、电压归一化时间加权平方误差的候选。负载和已填写的寄生项固定。轮数是上限，参数在浮点精度下无法继续移动时记录实际轮数和停止原因。
+门极翻转区间宽于内部时钟时，联合训练仅用训练段相邻同电平的绕组电流斜率约束边沿时刻。两侧拟合不一致时沿用记录时刻。留出段沿训练末状态继续回放 CSV 门极，不用留出电流、电压修正门极。使用保留开关沿原始时刻的 CSV 可以独立复核留出波形。
 简化模式的积分与 PANN 方程见 buck-parasitics-integral 和 buck-parasitics-pann。有反馈取电时需联立输出端 KCL。Vf、rD 用于考虑二极管压降的解析扩展，七参数拟合采用理想二极管钳位。""",
-      ["full-stage-fit", "full-stage-pann", "local-plecs", "ti-buck"]),
+      ["full-stage-fit", "full-stage-pann", "full-stage-gate", "local-plecs", "ti-buck"]),
 entry("buck-loss-thermal", "损耗、温升与寿命边界 / Loss and thermal estimates",
       "损耗 效率 温升 热 mosfet 栅极 铜损 铁损 loss thermal efficiency lifetime",
       "硬件扩展知识，需要真实器件和热边界；不是原理想 PLECS 仿真的已有输出。",
@@ -323,7 +325,7 @@ RMSE=sqrt[(1/T)∫(xhat-x)^2dt]；NRMSE%=100 RMSE/max(RMS(x),10^-9)。
 PWM 零阶保持：∫q Vin dt≈Σ q[k] Vin·(t[k+1]-t[k])。
 训练分界 t_split=t_start+f_train(t_end-t_start)。
 连续验证：只在所选区间起点初始化，预测贯穿训练和后段，验证段不重置为测量状态。""",
-      "RMS/NRMSE 归一化定义需说明，不要与按峰峰值归一化混用。实测 PWM 模式以同一记录的实测 PWM 连续前向预测，不是自主闭环；已知控制器重建模式在训练段重建 PWM 和取样支路，验证时以预测电压驱动已知控制器，自主闭环运行，不使用留出电压或实测 PWM 驱动。两种模式均按时间划分同一记录的训练段和留出段，不在留出段重置状态，也都不是独立工况验证。加权积分从首个测量状态的非负投影开始；PANN 联合初值模式仅采用首窗口同轮次估计初值，固定测量初值模式作为对照；控制器状态使用已确认的初态。波形误差比较也受初态策略影响。没有独立参数真值就不报告参数真实误差，低波形误差或训练稳定不能证明参数准确。",
+      "RMS/NRMSE 归一化定义需说明，不要与按峰峰值归一化混用。实测 PWM 模式以同一记录的实测 PWM 连续前向预测，不是自主闭环；已知控制器重建模式在训练段重建 PWM 和取样支路，验证时以预测电压驱动已知控制器，自主闭环运行，不使用留出电压或实测 PWM 驱动。两种模式均按时间划分同一记录的训练段和留出段，不在留出段重置状态，也都不是独立工况验证。加权积分从首个测量状态的非负投影开始；简化 PANN 联合初值模式仅采用首窗口同轮次估计初值，固定测量初值模式作为对照；控制器状态使用已确认的初态。波形误差比较也受初态策略影响。没有独立参数真值就不报告参数真实误差，低波形误差或训练稳定不能证明参数准确。",
       ["local-fitter"]),
 ]
 
@@ -358,7 +360,7 @@ LC_RL_RC：L D(iL)+rL I(iL)=I(q Vin-vo)，未知rL时联合回归L、rL；固定
 iC=iL-vo/R-isense，C D(vo)-B D(iC)=I(iC)，B=C rC。
 未知rC先线性估计C、B，再约束最小二乘细化C>0、0<=rC<=1000，保留C*rC乘积；固定rC时仅回归C。
 电感、电容分别做缩放列条件数检查，并报告两者最大值；加权形式使用同样D、I替换。""",
-      "原始integral采用端点差分，加权积分采用分部积分避免直接求导；两者均支持已知寄生电阻。PANN也使用对应加权积分作为初值。在简化模型中，选择 LC_RL_RC 才会估计留空的 rL/rC。弱动态、噪声或C/G相关仍可导致辨识不可靠。",
+      "原始integral采用端点差分，加权积分采用分部积分避免直接求导；两者均支持已知寄生电阻。简化 PANN 使用对应加权积分作为初值。在简化模型中，选择 LC_RL_RC 才会估计留空的 rL/rC。弱动态、噪声或C/G相关仍可导致辨识不可靠。",
       ["local-fitter", "local-parasitics"]),
 entry("buck-parasitics-pann", "含已知寄生电阻的 PANN 递推与验证",
       "PANN 物理网络 欧拉 ESR rL rC 内阻 初值 电压 递推 parasitic recurrent Euler",

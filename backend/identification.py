@@ -1,7 +1,7 @@
-"""Bounded integral identification and independent held-out forward rollout.
+"""Buck parameter identification and continuous prediction on a same-record holdout.
 
-Asynchronous Buck with optional known rL/ESR, constant Rload over selected interval. The fitter
-never reads filenames, nominal component values, or held-out measurements.
+The integral, PANN and full switched-circuit fits use training current and voltage.
+Measured-gate full-stage replay propagates the recorded drive from model power-up.
 """
 import time
 
@@ -38,6 +38,11 @@ def review_reasons(metrics, diagnostics, method):
     if method == "pann":
         convergence = training.get("convergence")
         reasons.extend(convergence["reasons"] if convergence else [{"code": "pann_insufficient_history"}])
+        timing = diagnostics.get("pwm_edge_timing") or {}
+        if any(timing.get(key) for key in ("coarse_before_training", "coarse_training_edges", "coarse_holdout_edges")):
+            reasons.append({"code": "pwm_edge_resolution"})
+    if diagnostics.get("weak_parameters"):
+        reasons.append({"code": "weak_circuit_parameters"})
     return reasons
 
 
@@ -304,11 +309,17 @@ def identify(dataset: Dataset, mapping: Mapping, options: FitOptions, *, progres
         notes.append("保留训练测量中的负向噪声；窗口初值联合估计时约束非负，训练目标不截断。局部噪声估计不能证明信号方向正确。")
     if full:
         from .full_stage import PARTS, fit, predict
+        edge_timing = None
+        if options.method == "pann" and sum(getattr(options, field) is None for _,field,_,_ in PARTS)>2:
+            from .pann_gate_timing import training_gate_history
+            history, edge_timing = training_gate_history(train, history, valid[-1,0])
         train_history = None if history is None else tuple(v[history[0] <= train[-1, 0]] for v in history)
         if options.method == "pann":
             from .pann_full_stage import fit as fit_pann
             stage("pann_training")
             parts, diagnostics = fit_pann(train, options, train_history)
+            if edge_timing is not None:
+                diagnostics["pwm_edge_timing"] = edge_timing
         else:
             parts, diagnostics = fit(train, options, train_history)
         parameters = dict(zip((part[0] for part in PARTS), map(float, parts)))
@@ -391,8 +402,6 @@ def identify(dataset: Dataset, mapping: Mapping, options: FitOptions, *, progres
     if np.max(np.diff(a[:, 0])) > 0.15 / options.frequency_hz:
         notes.append("部分采样间隔超过开关周期的 15%；边沿时间不确定性可能影响 L 估计。")
     reasons = review_reasons(metrics, diagnostics, options.method)
-    if full and diagnostics.get("weak_parameters"):
-        reasons.append({"code":"weak_circuit_parameters"})
     quality = "需复核" if reasons else "模型内拟合一致"
     if any(reason["code"] in ("current_nrmse", "voltage_nrmse", "parameter_at_bound", "condition_number") for reason in reasons):
         notes.append("留出误差或可辨识性检查未通过经验阈值；检查负载突变、PWM 对齐、初始状态及模型遗漏。")

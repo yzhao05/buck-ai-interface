@@ -821,6 +821,11 @@ function displayAssessment() {
   if (!c.thresholds)return;
   const add=(label,value)=>{const li=document.createElement("li");li.textContent=`${tr(label)}: ${value}`;list.append(li);};
   const t=c.thresholds;
+  const training=r.diagnostics?.pann;
+  if (Number.isInteger(training?.completed_epochs) && Number.isInteger(training.epochs))
+    add("已完成轮数 / 请求轮数",`${training.completed_epochs} / ${training.epochs}`);
+  if (training?.stop_reason==="numerical_stationarity")
+    add("停止原因",tr("下一步更新已小于数值精度"));
   add("判据版本",c.version || "tail-stability-v1");
   add("窗口轮数 / 要求连续稳定次数",`${t.window_epochs} / ${t.required_stable_checks}`);
   add("末段连续稳定次数",`${c.stable_checks} / ${t.required_stable_checks}`);
@@ -864,11 +869,17 @@ function displayReviewReasons() {
       text=tr("PANN 达到训练时间预算，尚不能确认充分收敛。");
       if (Number.isFinite(reason.completed_epochs) && Number.isFinite(reason.requested_epochs)) text+=` ${tr("已完成轮数 / 请求轮数")}: ${reason.completed_epochs} / ${reason.requested_epochs}`;
     } else if (reason.code==="pann_insufficient_history") {
-      text=tr("逐轮记录不足，无法完成连续窗口检查；请增加训练轮数或重新辨识。");
+      text=tr(r.diagnostics?.pann?.stop_reason==="numerical_stationarity" ? "参数更新已达数值精度，实际轮数不足以评价连续窗口稳定性。" :
+        "逐轮记录不足，无法完成连续窗口检查；请增加训练轮数或重新辨识。");
     } else if (reason.code==="pann_stability_short") {
       text=`${tr("末段连续稳定次数不足")}: ${reason.value} < ${reason.threshold}`;
     } else if(reason.code==="single_comparable_start") text=tr("仅一组初值达到相近训练误差，尚无法验证 L、C 的多初值一致性。");
     else if(reason.code==="lc_starts_disagree") text=tr("训练误差相近的起点给出了不同的 L 或 C。");
+    else if(reason.code==="pwm_edge_resolution") {
+      text=tr("PWM 翻转的采样区间跨越多个仿真步。训练段仅在电流斜率支持时细化边沿，留出段采用记录时刻。请用保留实际门极边沿的 CSV 复核。");
+      const timing=r.diagnostics?.pwm_edge_timing;
+      if (timing) text+=` ${tr("训练段调整的边沿数")} ${timing.adjusted_training_edges} / ${timing.coarse_training_edges} · ${tr("最大时间调整")} ${fmt(timing.max_adjustment_s*1e9,5)} ns`;
+    }
     else if(reason.code==="weak_circuit_parameters") text=tr("部分器件参数对当前波形不敏感，请查看七参数结果中的标记。");
     else text=tr("此项复核原因尚无法显示，请查看计算条件与诊断。");
     const li=document.createElement("li");li.textContent=text;list.append(li);

@@ -77,6 +77,11 @@ class Reason(Snapshot):
     best_epoch: int | None = None
 
 
+class PannTrainingDiagnostics(Snapshot):
+    completed_epochs: int | None = Field(default=None, ge=0)
+    stop_reason: str = Field(default="", max_length=64)
+
+
 class Chart(Snapshot):
     time_s: Points
     current_A: Points
@@ -131,6 +136,7 @@ class ParameterComparison(Snapshot):
 class CircuitDiagnostics(Snapshot):
     weak_parameters: list[str] = Field(default_factory=list, max_length=7)
     unobservable_parameters: list[str] = Field(default_factory=list, max_length=7)
+    pann: PannTrainingDiagnostics | None = None
 
 
 class ReportResult(Snapshot):
@@ -322,9 +328,20 @@ def build_pdf(request: ReportRequest) -> bytes:
     if r.method == "pann":
         section("PANN 配置", "PANN settings")
         window = r.options.pann_window_cycles
-        table([(t("请求训练轮数", "Requested epochs"), str(r.options.epochs) if r.options.epochs is not None else "-"),
+        rows = [(t("请求训练轮数", "Requested epochs"), str(r.options.epochs) if r.options.epochs is not None else "-"),
                (t("窗口周期数", "Window cycles"), t("连续轨迹", "Continuous trajectory") if r.options.mode == "FULL_STAGE" else t("自动选择", "Automatic") if window == 0 else str(window) if window is not None else "-"),
-               (t("初始状态", "Initial state"), t("模型上电初态", "Model power-up state") if r.options.mode == "FULL_STAGE" else {"joint": t("联合优化", "Joint optimization"), "measured": t("测量值", "Measured")}.get(r.options.pann_initial_state, "-"))])
+               (t("初始状态", "Initial state"), t("模型上电初态", "Model power-up state") if r.options.mode == "FULL_STAGE" else {"joint": t("联合优化", "Joint optimization"), "measured": t("测量值", "Measured")}.get(r.options.pann_initial_state, "-"))]
+        run = r.diagnostics.pann
+        if run and run.completed_epochs is not None:
+            rows.append((t("实际完成轮数", "Completed epochs"), str(run.completed_epochs)))
+        stop_labels = {
+            "numerical_stationarity": t("下一步更新已小于数值精度", "The next update is below numerical precision"),
+            "epoch_budget": t("已达到请求轮数", "Requested epoch count reached"),
+            "time_budget": t("已达到时间预算", "Time limit reached"),
+        }
+        if run and run.stop_reason:
+            rows.append((t("停止原因", "Stop reason"), stop_labels.get(run.stop_reason, run.stop_reason)))
+        table(rows)
     section("06  分项判断", "06  Separate assessments")
     waveform = all(v is not None and v <= 5 for v in (r.metrics.current_nrmse_pct, r.metrics.voltage_nrmse_pct))
     training = r.assessment.training if r.assessment else TrainingAssessment(status="insufficient_history" if r.method == "pann" else "not_applicable")
@@ -402,7 +419,7 @@ def reason_text(reason: Reason, zh: bool) -> tuple[str, str]:
     if reason.code == "pann_stability_short":
         return (t("末段连续稳定次数不足：", "Too few consecutive stable checks at end: ") + f"{n(reason.value)} < {n(reason.threshold)}.", action)
     if reason.code == "pann_insufficient_history":
-        return (t("训练稳定性证据不足。", "Insufficient training stability evidence."), t("逐轮记录不足，无法完成连续窗口检查；请增加训练轮数或重新辨识。", "Insufficient per-epoch records for consecutive window checks. Increase epochs or rerun identification."))
+        return (t("训练稳定性证据不足。", "Insufficient training stability evidence."), t("逐轮记录不足以评价连续窗口稳定性，请核对实际训练轮数和停止原因。", "There are too few epochs for the rolling stability check. Inspect the completed epoch count and stop reason."))
     if reason.code in ("current_nrmse", "voltage_nrmse"):
         channel = t("电流", "Current") if reason.code == "current_nrmse" else t("电压", "Voltage")
         return (f"{channel} {t('留出归一化 RMSE', 'holdout NRMSE')}: {n(reason.value)}% > {n(reason.threshold)}%.",
@@ -418,6 +435,9 @@ def reason_text(reason: Reason, zh: bool) -> tuple[str, str]:
     if reason.code == "lc_starts_disagree":
         return (t("训练误差相近的起点给出了不同的 L 或 C。", "Starts with comparable training errors disagree on L or C."),
                 t("核对开关边沿采样，并用另一段含暂态的波形检验参数。", "Check switching-edge sampling and verify the parameters on another transient waveform."))
+    if reason.code == "pwm_edge_resolution":
+        return (t("PWM 边沿采样区间跨越多个仿真步。","PWM transition intervals span multiple simulation steps."),
+                t("留出段按记录门极回放；用保留真实边沿的 CSV 复核。","The holdout uses recorded gate times. Verify with an edge-preserving CSV."))
     if reason.code == "weak_circuit_parameters":
         return (t("部分器件参数受当前波形约束较弱。","Some parameters are weakly constrained by the waveforms."),
                 t("核对采样带宽，或固定已知的器件值。","Check sampling bandwidth or fix independently known values."))
