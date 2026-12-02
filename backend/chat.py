@@ -260,6 +260,7 @@ async def _answer(request, invoke, *, local_files=False):
                    "runs_match_waveform_files_and_mappings": pair.sources_match()}
         scope_prompt = ("\nUse only the supplied device comparison as experimental evidence. A is the reference record and B is the subject. "
                         "Each parameter's baseline is the independently saved user-confirmed device value in that row's unit; it may differ from A or be absent. "
+                        "If wave A has model_reference, it is a simulation using B's measured PWM and the device baseline, not an independent healthy measurement. Discuss the model residuals and assumptions; these residuals alone do not locate faults. "
                         "The waveform pair and identification pair are separately selected; combine findings about the same records "
                         "only when their file digests and column mappings match by side. Waveform display envelopes are ranges on the plotted samples; "
                         "use full-record statistics where available. Report engineering units and distinguish fixed, weak and estimated values. "

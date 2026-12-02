@@ -30,6 +30,7 @@ class WorkspaceContext(Model):
 
 class Compare(Model):
     op: Literal['compare']
+    reference_source: Literal['auto','measured'] | None = None
     selection: Literal['current','latest'] | None = None
     method: Literal['all', 'pann', 'circuit_fit', 'weighted_integral', 'integral'] | None = None
     wave_a: Name | None = None
@@ -88,6 +89,8 @@ def proposal(request, arguments):
     by_kind = {kind:{r.id:r for r in ctx.records if r.kind==kind} for kind in ('wave','run')}
     for step in command.steps:
         if isinstance(step, Compare):
+            if step.reference_source == 'auto' and step.wave_a:
+                raise ValueError('Select a measured waveform A or the automatic model reference.')
             for kind in by_kind:
                 a,b = (getattr(step,kind+'_'+s) for s in ('a','b'))
                 if a and a==b:

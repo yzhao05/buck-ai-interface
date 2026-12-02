@@ -21,6 +21,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const endpoint = () => "/device-baseline?device=" + encodeURIComponent(BuckDevices.current().id);
   let confirmed = null, pending = Promise.resolve();
   window.BuckDeviceBaseline = {
+    parameters: () => scope && scope === deviceScope() ? confirmed : null,
     ready: () => pending,
     load: () => load(),
     value(key) { return scope && scope === deviceScope() ? confirmed?.[keys[key] || key] ?? null : null; }

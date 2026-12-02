@@ -77,6 +77,7 @@ const sample = (name, filename) => ({
     await page.locator('#baseline-reload:visible').waitFor();
     assert.equal(await page.evaluate(()=>BuckDeviceBaseline.value('C_F')),null);
     await page.locator('#baseline-reload').click();
+    await page.locator('#compare-reference-source').selectOption('measured');
     await page.waitForFunction(()=>BuckDeviceBaseline.value('C_F')===471);
     await page.waitForFunction(() => BuckDevices.listWaves().length === 2 && BuckDevices.listRuns().length === 2);
     const ids = await page.evaluate(() => Object.fromEntries(BuckDevices.listWaves().map(wave => [wave.filename, wave.id])));
@@ -172,6 +173,7 @@ const sample = (name, filename) => ({
     assert.equal(await page.evaluate(()=>state.dataset),null);
     page.off('request',trackRead);
     assert.deepEqual(automaticReads,[]);
+    await page.locator('#compare-reference-source').selectOption('measured');
     await page.locator('#compare-wave-a').selectOption(ids['baseline.csv']);
     await page.locator('#compare-wave-b').selectOption(ids['test.csv']);
     await page.locator('#compare-plots').waitFor();

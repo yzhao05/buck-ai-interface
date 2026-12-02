@@ -199,14 +199,14 @@
         <section class="card comparison-card" aria-labelledby="comparison-wave-title">
           <h2 id="comparison-wave-title">波形对比</h2>
           <div class="compare-selects">
-            <label><span><i class="compare-swatch"></i> <span>参考波形 A</span></span><select id="compare-wave-a"></select></label>
-            <label><span><i class="compare-swatch second"></i> <span>待测波形 B</span></span><select id="compare-wave-b"></select></label>
+            <label><span><i class="compare-swatch"></i> <span>参考波形 A</span></span><select id="compare-wave-a" aria-describedby="compare-signals-a"></select><small id="compare-signals-a" hidden></small></label>
+            <label><span><i class="compare-swatch second"></i> <span>待测波形 B</span></span><select id="compare-wave-b" aria-describedby="compare-signals-b"></select><small id="compare-signals-b" hidden></small></label>
           </div>
           <p class="field-note" id="compare-wave-status" role="status"></p>
           <div id="compare-plots" hidden>
-            <div class="chart-title"><span>电感电流</span><small>A</small></div><div class="plot-wrap"><svg id="compare-current" role="img" aria-label="两次电感电流对比"></svg></div>
-            <div class="chart-title"><span>输出电压</span><small>V</small></div><div class="plot-wrap"><svg id="compare-voltage" role="img" aria-label="两次输出电压对比"></svg></div>
-            <div class="chart-title" id="compare-pwm-title" hidden><span>实际门极 PWM</span><small>0 / 1</small></div><div class="plot-wrap" id="compare-pwm-wrap" hidden><svg id="compare-pwm" role="img" aria-label="两次门极波形对比"></svg></div>
+            <div class="chart-title" id="compare-current-title"><span>电感电流</span><small>A</small></div><div class="plot-wrap"><svg id="compare-current" role="img" aria-labelledby="compare-current-title"></svg></div>
+            <div class="chart-title" id="compare-voltage-title"><span>输出电压</span><small>V</small></div><div class="plot-wrap"><svg id="compare-voltage" role="img" aria-labelledby="compare-voltage-title"></svg></div>
+            <div class="chart-title" id="compare-pwm-title" hidden><span>实际门极 PWM</span><small>0 / 1</small></div><div class="plot-wrap" id="compare-pwm-wrap" hidden><svg id="compare-pwm" role="img" aria-labelledby="compare-pwm-title"></svg></div>
             <div class="chart-caption"><span>使用各记录原始时间轴</span><span>时间 / ms</span></div>
           </div>
         </section>
@@ -231,6 +231,11 @@
         </section>
         <section class="card comparison-card" aria-labelledby="comparison-conclusion-title">
           <h2 id="comparison-conclusion-title">对比结论</h2>
+          <label><span>参考波形来源</span><select id="compare-reference-source">
+            <option value="auto">自动 · 已保存七参数时生成模型参考</option>
+            <option value="measured">实测 · 使用参考波形 A</option>
+          </select></label>
+          <p id="compare-replay-info" class="field-note" role="status" hidden></p>
           <label class="compare-confirm"><input type="checkbox" id="compare-healthy-reference"><span>已确认 A 是相同初态、同工况的健康波形</span></label>
           <button type="button" class="button secondary small" id="compare-diagnose" disabled>检测波形差异原因</button>
           <p class="field-note" id="compare-diagnosis" role="status"></p>

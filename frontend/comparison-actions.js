@@ -29,7 +29,7 @@ window.BuckComparisonActions = (() => {
     const waves=snapshot.waves.map(row => {
       if (!row) return null;
       const s=row.summary || {};
-      return {...source(row), rows:s.rows, start_s:s.start_s, end_s:s.end_s,
+      return {...source(row), ...(row.model_reference ? {model_reference:row.model_reference} : {}), rows:s.rows, start_s:s.start_s, end_s:s.end_s,
         current_rms_A:s.current?.rms, current_min_A:s.current?.min, current_max_A:s.current?.max,
         voltage_mean_V:s.voltage?.mean, voltage_min_V:s.voltage?.min, voltage_max_V:s.voltage?.max, mean_duty:s.pwm?.mean_duty,
         display_envelope:displayEnvelope(row.chart)};
@@ -61,7 +61,7 @@ window.BuckComparisonActions = (() => {
     const summary=evidence(snapshot);
     const pairNames=records=>records.map(r=>r?.filename || "—").join(" → ");
     const question=[tr("请解释所选记录的对比结果。"),summary.workspace.name,
-      summary.waves.length ? "CSV · "+pairNames(summary.waves) : "",
+      summary.waves.length ? tr("波形对比")+" · "+pairNames(summary.waves) : "",
       summary.runs.length ? tr("辨识记录")+" · "+pairNames(summary.runs) : ""].filter(Boolean).join("\n");
     return sendMessage(question,{deviceComparison:summary,signal});
   }

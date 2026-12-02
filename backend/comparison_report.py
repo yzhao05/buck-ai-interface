@@ -40,9 +40,11 @@ class ComparisonReport(Evidence):
 
 
 def overlay(charts, channel, title):
-    traces = [(chart.time_s, getattr(chart,channel), color) for chart,color in zip(charts, ("#087b71","#b36b18")) if chart]
-    left, right = min(t[0] for t,_,_ in traces), max(t[-1] for t,_,_ in traces)
-    low, high = min(min(y) for _,y,_ in traces), max(max(y) for _,y,_ in traces)
+    traces = [(chart.time_s, getattr(chart,channel), color, dash) for chart,(color,dash) in zip(charts, (("#087b71",None),("#b36b18",[5,3])))
+              if chart and getattr(chart,channel) is not None]
+    left = min(chart.time_s[0] for chart in charts if chart)
+    right = max(chart.time_s[-1] for chart in charts if chart)
+    low, high = min(min(y) for _,y,_,_ in traces), max(max(y) for _,y,_,_ in traces)
     if low == high:
         pad = max(abs(low)*.05, .001)
         low, high = low-pad, high+pad
@@ -55,14 +57,14 @@ def overlay(charts, channel, title):
     drawing.add(String(49,22,f"{low:.4g}",textAnchor="end",**font))
     drawing.add(String(52,6,f"{left*1e3:.5g} ms",**font))
     drawing.add(String(485,6,f"{right*1e3:.5g} ms",textAnchor="end",**font))
-    for times, values, color in traces:
+    for times, values, color, dash in traces:
         points = []
         for t,y in zip(times,values):
             x_pos=52+433*(t-left)/(right-left)
             if channel == "pwm" and points:
                 points.extend((x_pos,points[-1]))
             points.extend((x_pos,22+80*(y-low)/(high-low)))
-        drawing.add(PolyLine(points,strokeColor=colors.HexColor(color),strokeWidth=.75))
+        drawing.add(PolyLine(points,strokeColor=colors.HexColor(color),strokeDashArray=dash,strokeWidth=.75))
     return drawing
 
 
@@ -82,7 +84,9 @@ def build_comparison_pdf(body: ComparisonReport) -> bytes:
     story=[p(title,heading),p(t("设备工作区","Device workspace")+" · "+pair.workspace.name),
            p(body.exported_at.isoformat(timespec="seconds"))]
     sides = (t("A · 基准","A · Baseline"), t("B · 待测","B · Subject"))
-    for label,records in [(t("CSV 波形","CSV waveforms"),pair.waves),(t("辨识记录","Identification runs"),pair.runs)]:
+    replay = pair.waves[0].model_reference if pair.waves and pair.waves[0] else None
+    wave_label = t("模型参考与实测波形","Model reference and measured waveform") if replay else t("CSV 波形","CSV waveforms")
+    for label,records in [(wave_label,pair.waves),(t("辨识记录","Identification runs"),pair.runs)]:
         if not any(records):
             continue
         story.append(p(label,heading))
@@ -97,10 +101,16 @@ def build_comparison_pdf(body: ComparisonReport) -> bytes:
                                f"{t('平均输出电压','Mean output voltage')} {num(record.voltage_mean_V)} V"))
         if records is pair.waves and any(body.charts):
             story.append(p(t("青色 A，棕色 B；时间单位 ms。","Teal A, amber B. Time in ms.")))
-            for key,caption in [("current_A",t("电感电流 (A)","Inductor current (A)")),("voltage_V",t("输出电压 (V)","Output voltage (V)"))]:
-                story.append(overlay(body.charts,key,caption))
-            if len(body.charts) == 2 and all(chart and chart.pwm is not None for chart in body.charts):
-                story.append(overlay(body.charts,"pwm",t("实际门极 PWM","Measured gate PWM")))
+            for key,caption in [("current_A",t("电感电流 (A)","Inductor current (A)")),
+                                ("voltage_V",t("输出电压 (V)","Output voltage (V)")),
+                                ("pwm",t("实际门极 PWM","Measured gate PWM"))]:
+                sides_with_signal = [side for side,chart in zip(("A","B"),body.charts)
+                                     if chart and getattr(chart,key) is not None]
+                if sides_with_signal:
+                    if len(sides_with_signal)==1:
+                        side=sides_with_signal[0]
+                        caption += " · " + t(f"仅 {side}",f"{side} only")
+                    story.append(overlay(body.charts,key,caption))
     if pair.parameters:
         labels = {"estimated":t("估计","Estimated"), "weak":t("弱可辨识","Weak"), "fixed":t("固定","Fixed"),
                   "ignored":t("忽略","Omitted"),"unobservable":t("不可辨识","Unobservable"),"unavailable":"—",
@@ -115,14 +125,24 @@ def build_comparison_pdf(body: ComparisonReport) -> bytes:
         grid.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#deefed")),
                                   ("VALIGN",(0,0),(-1,-1),"TOP"),("LINEBELOW",(0,0),(-1,-1),.3,colors.lightgrey)]))
         story.append(grid)
-    if any(pair.waves) and any(pair.runs) and not pair.sources_match():
+    if replay and any(pair.runs):
+        story.append(p(t("波形 A 根据设备基准生成。参数表的 A、B 分别来自选中的两次辨识。",
+                         "Waveform A uses the saved device baseline. Parameter rows A and B come from the selected identification runs.")))
+    elif any(pair.waves) and any(pair.runs) and not pair.sources_match():
         story.append(p(t("所选波形与辨识记录的来源未逐侧匹配，数值差异应分别解释。",
                          "Waveform and identification sources do not match on both sides; interpret these comparisons separately.")))
     story.append(p(t("对比结论","Comparison assessment"),heading))
     assessment=pair.assessment
     story.append(p(t("人工选择","User selection")+" · "+(assessment.manual_label or assessment.manual or t("未选择","Unselected"))))
-    story.append(p(t("用户已声明 A 为健康参考","User declared A healthy") if assessment.reference_healthy else
-                   t("A 的健康状态未确认","Health of reference A is unconfirmed")))
+    if replay:
+        story.append(p(t("A 为七参数模型参考，回放 B 的实际 PWM。初始输出电容电压为 12 V。",
+                         "A is a seven-parameter model replay of B's measured PWM. Initial capacitor voltage is 12 V.")))
+        story.append(p(f"Vin {num(replay.vin)} V · R {num(replay.resistance_ohm)} Ω · {num(replay.frequency_hz/1000)} kHz"))
+        story.append(p("RMSE · "+num(replay.current_rmse_A)+" A / "+num(replay.voltage_rmse_V)+" V"))
+        story.append(p(" · ".join(f"{key} = {num(value)}" for key,value in replay.parameters.model_dump().items())))
+    else:
+        story.append(p(t("用户已声明 A 为健康参考","User declared A healthy") if assessment.reference_healthy else
+                       t("A 的健康状态未确认","Health of reference A is unconfirmed")))
     detection=assessment.diagnosis
     if detection:
         label={"normal":t("与健康参考一致","Consistent with the healthy reference"),

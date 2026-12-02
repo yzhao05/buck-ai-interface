@@ -41,7 +41,27 @@ class DisplayBand(Evidence):
     voltage_max_V: Number
 
 
+class BaselineParameters(Evidence):
+    L_uH: float = Field(gt=0)
+    rL_ohm: float = Field(ge=0)
+    Cw_pF: float = Field(ge=0)
+    C_uF: float = Field(gt=0)
+    rC_ohm: float = Field(ge=0)
+    ESL_nH: float = Field(ge=0)
+    Ron_ohm: float = Field(ge=0)
+
+
+class ReferenceReplay(Evidence):
+    parameters: BaselineParameters
+    vin: float = Field(gt=0)
+    resistance_ohm: float = Field(gt=0)
+    frequency_hz: float = Field(gt=0)
+    current_rmse_A: float = Field(ge=0)
+    voltage_rmse_V: float = Field(ge=0)
+
+
 class Wave(Source):
+    model_reference: ReferenceReplay | None = None
     rows: int | None = Field(default=None, ge=0)
     start_s: Number | None = None
     end_s: Number | None = None
@@ -107,6 +127,11 @@ class DeviceComparison(Evidence):
             raise ValueError("A comparison requires two distinct records.")
         if self.assessment.diagnosis and not (wave_pair and self.assessment.reference_healthy):
             raise ValueError("A fault diagnosis requires the selected pair and a declared healthy reference.")
+        if any(w and w.model_reference for w in self.waves):
+            if not wave_pair or self.waves[1].model_reference or self.assessment.reference_healthy:
+                raise ValueError("A generated reference must be A in a complete pair and cannot be declared measured healthy.")
+            if len(self.waves[1].signals) != 7 or not self.waves[1].signals[3]:
+                raise ValueError("A generated reference requires B's measured gate mapping.")
         if self.parameters and not run_pair:
             raise ValueError("Parameter comparisons require both identification results.")
         return self

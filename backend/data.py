@@ -132,9 +132,18 @@ def chart_data(a, predicted=None, limit=2400):
         idx = np.arange(len(a))
     else:
         selected = {0, len(a) - 1}
-        for group in np.array_split(np.arange(len(a)), limit // 6):
+        has_gate = a.shape[1] == 4
+        points_per_group = 6 + (2 if has_gate else 0) + (4 if predicted is not None else 0)
+        for group in np.array_split(np.arange(len(a)), max(1, limit // points_per_group)):
             for col in (1, 2):
                 selected.update([int(group[np.argmin(a[group, col])]), int(group[np.argmax(a[group, col])])])
+            if predicted is not None:
+                for col in (0, 1):
+                    values = predicted[group, col]
+                    selected.update((int(group[np.argmin(values)]), int(group[np.argmax(values)])))
+            if has_gate:
+                edges = np.flatnonzero(np.diff(a[group, 3]))[:2]
+                selected.update(group[edges + 1].tolist())
             selected.add(int(group[0]))
             selected.add(int(group[-1]))
         idx = np.array(sorted(selected))

@@ -46,12 +46,14 @@ entry('device-workspace', '导入波形下方的设备工作区',
       '在「导入波形」下方输入设备名称并按 Enter 即可选用这个工作区，也可点击旁边的箭头选择已有设备。'
       '输入设备名称后直接打开列表也会保存名称。切换设备只更新工作区和记录列表；在对比视图中选择 A、B 后读取波形。要继续使用该设备最近的 CSV，可点击「加载上次波形」。之后上传的 CSV 和完成的参数辨识归入所选设备，供同一私有档案中的设备对比使用。旧记录归入默认工作区。', 'frontend/device-workspaces.js')
 entry('device-comparison', '波形与辨识结果对比：选择参考与待测记录',
-      'comparison-mode baseline-save baseline-reload compare-method compare-wave-a compare-wave-b compare-run-a compare-run-b compare-healthy-reference compare-diagnose compare-conclusion compare-explain compare-export compare-pdf compare-json',
+      'comparison-mode baseline-save baseline-reload compare-method compare-wave-a compare-wave-b compare-run-a compare-run-b compare-reference-source compare-healthy-reference compare-diagnose compare-conclusion compare-explain compare-export compare-pdf compare-json',
       '两次结果对比 设备 波形叠加 参数趋势 健康 感性容性衰退 器件短路 开路 人工判定 解释 导出 comparison waveform overlay results',
       '点击右栏标题旁的下箭头，选择「波形与辨识结果对比」。在当前设备的记录里选参考 A 和待测 B，查看测量波形叠加、两次辨识的参数值与状态。'
       '波形对比上方的「设备基准参数」可保存当前设备已确认的 L、rL、Cw、C、rC、ESL 和 Ron。七项填齐后点击「保存基准参数」，切回同一设备可查看或更新。'
+      '波形选择框下分别列出 A、B 可绘制的信号及数量。电感电流、输出电压和实际门极 PWM 按信号类型对齐。只有一侧含某个信号时，这张图只画该侧并标明「仅 A」或「仅 B」。'
       '各参数按设备基准、A、B 排列。结果标题右侧可选择辨识方法。PANN 七参数选择使用全部留空、实际门极 PWM 的完整功率级结果，按 CSV 内容和信号映射关联两侧波形。'
       '确认波形 A 为相同初态和工况的健康参考后，可用两份记录的实际门极、电流和电压检测变化，并查看候选原因。'
+      '在「对比结论」将参考波形来源设为 auto：已保存七参数时，用待测 B 从上电开始的实际 PWM 生成七参数模型参考，显示预测与实测绕组电流、端电压及时间加权 RMSE。Vin、固定负载和频率取匹配 B 的选中辨识记录，缺失时取左侧设置，模型采用标准反馈电路和 12 V 电容初态。单份 B 即可使用。要按实测健康 A 定位故障，选择 measured，再确认 A 的健康工况。'
       '人工判定、波形检测和参数变化分别展示。让 Agent 解释或导出对比报告时会使用界面上所选的 A、B 记录。', 'frontend/comparison-view.js')
 entry('workspace-commands', '用 DeepSeek 对话操作工作台与发起对比', '',
       '聊天指令 发起对比 最近两次 选择波形 筛选方法 基准 对比报告 自然语言 workspace commands compare by chat',

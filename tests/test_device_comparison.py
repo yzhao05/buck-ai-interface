@@ -1,15 +1,20 @@
 import asyncio
 import gzip
 import json
+from io import BytesIO
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
+import numpy as np
+from pypdf import PdfReader
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from backend import chat, main
 from backend.comparison import DeviceComparison
+from backend.comparison_report import ComparisonReport, build_comparison_pdf
+from backend.data import chart_data
 from backend.schemas import ChatRequest, Mapping
 from test_agent_knowledge import fake_provider, no_execution
 
@@ -25,6 +30,44 @@ def snapshot():
     return dict(workspace=dict(id="",name="Default workspace"),waves=waves,runs=runs,
                 assessment=dict(manual="capacitance_loss",manual_label="Capacitance loss",reference_healthy=True),
                 parameters=[dict(key="C_F",label="C",unit="µF",a=470.,b=330.,statusA="unknown",statusB="estimated")])
+
+
+@pytest.mark.parametrize("side", ["A", "B"])
+def test_comparison_pdf_shows_single_gate_trace(side):
+    charts=[dict(time_s=[0,1],current_A=[1,2],voltage_V=[10,11]) for _ in range(2)]
+    charts["AB".index(side)]["pwm"]=[0,0]
+    report=ComparisonReport(language="en",exported_at="2026-12-03T00:00:00Z",comparison=snapshot(),charts=charts)
+    pages=PdfReader(BytesIO(build_comparison_pdf(report))).pages
+    text=" ".join(p.extract_text() for p in pages)
+    assert "Measured gate PWM" in text and f"{side} only" in text
+
+
+def test_decimated_chart_keeps_gate_pulse_and_model_transient():
+    samples=np.zeros((5000,4))
+    samples[:,0]=np.arange(len(samples))*1e-7
+    samples[7:9,3]=1
+    predicted=np.zeros((len(samples),2))
+    predicted[12,1]=2
+    chart=chart_data(samples,predicted)
+    assert chart["display_points"]<=2400
+    assert chart["pwm"][chart["time_s"].index(samples[7,0])]==1
+    assert chart["pwm"][chart["time_s"].index(samples[9,0])]==0
+    assert max(chart["predicted_voltage_V"])==2
+
+
+def test_generated_reference_requires_a_measured_subject_with_gate():
+    replay=dict(parameters=dict(L_uH=82,rL_ohm=.31,Cw_pF=39,C_uF=470,rC_ohm=.18,ESL_nH=18,Ron_ohm=.052),
+                vin=28,resistance_ohm=6,frequency_hz=100000,current_rmse_A=0,voltage_rmse_V=0)
+    pair=snapshot()
+    pair["assessment"]["reference_healthy"]=False
+    pair["waves"][0]["model_reference"]=replay
+    DeviceComparison(**pair)
+    pair["waves"][1]["signals"]=[*SIGNALS[:3],None,*SIGNALS[4:]]
+    with pytest.raises(ValidationError):
+        DeviceComparison(**pair)
+    pair["waves"].pop()
+    with pytest.raises(ValidationError):
+        DeviceComparison(**pair)
 
 
 def test_comparison_scope_and_mapping():
@@ -82,3 +125,7 @@ def test_comparison_uploads_are_stateless_and_pdf_uses_selected_pair():
     # A missing measured gate is valid for preview/parameter comparison, but not for fault evidence.
     no_gate=json.dumps({**MAP,"pwm":None})
     assert client.post("/api/comparisons/diagnose",files=waves,data={"mapping_a":no_gate,"mapping_b":mapping}).status_code == 422
+    baseline=dict(L_uH=82,rL_ohm=.31,Cw_pF=39,C_uF=470,rC_ohm=.18,ESL_nH=18,Ron_ohm=.052)
+    replay=dict(mapping=no_gate,parameters=json.dumps(baseline),vin=28,resistance_ohm=6,frequency_hz=100000)
+    rejected=client.post("/api/comparisons/model-reference",files={"file":waves["file_a"]},data=replay)
+    assert rejected.status_code==422 and "PWM" in rejected.json()["detail"]

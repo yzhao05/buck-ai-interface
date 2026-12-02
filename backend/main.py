@@ -46,6 +46,8 @@ from . import plecs_local
 from . import plecs_bridge, plecs_execution
 from .plecs_help import companion_command, connection_outcome, manual_help
 from . import simulation_analysis
+from .reference_replay import replay as replay_baseline
+from .schemas import FitOptions
 from . import agent_tasks, harness_runtime
 from pydantic import BaseModel, Field
 from .data import MAX_BYTES, analyze, read_csv, suggest_mapping
@@ -327,6 +329,24 @@ async def comparison_preview(file: UploadFile, mapping: str = Form(max_length=12
             data, selected = await comparison_wave(file, mapping)
             return await run_in_threadpool(analyze, data, selected)
     except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    finally:
+        await file.close()
+
+
+@app.post("/api/comparisons/model-reference")
+async def model_reference(file: UploadFile, mapping: str = Form(max_length=12000),
+                          parameters: str = Form(max_length=2000), vin: float = Form(gt=0, le=2000),
+                          resistance_ohm: float = Form(gt=0.01, le=100000),
+                          frequency_hz: float = Form(ge=100, le=2000000), owner: str = Depends(session)):
+    throttle(owner, "model-reference", 30)
+    try:
+        baseline = archive.BaselineParameters.model_validate_json(parameters)
+        options = FitOptions(vin=vin, resistance_ohm=resistance_ohm, frequency_hz=frequency_hz)
+        async with comparison_parse():
+            data, selected = await comparison_wave(file, mapping)
+            return await run_in_threadpool(replay_baseline, data, selected, baseline, options)
+    except (ValueError, ArithmeticError) as exc:
         raise HTTPException(422, str(exc)) from exc
     finally:
         await file.close()

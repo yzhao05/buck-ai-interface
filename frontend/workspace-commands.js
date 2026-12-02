@@ -173,7 +173,7 @@ window.BuckWorkspaceCommands = (() => {
     button.closest("dialog")?.addEventListener("close",()=>button.remove(),{once:true});
   }
   function selection() {
-    return JSON.stringify(["comparison-mode","compare-method","compare-wave-a","compare-wave-b","compare-run-a","compare-run-b","compare-conclusion"]
+    return JSON.stringify(["comparison-mode","compare-method","compare-reference-source","compare-wave-a","compare-wave-b","compare-run-a","compare-run-b","compare-conclusion"]
       .map(id=>$(id).value).concat($("compare-healthy-reference").checked,state.dataset?.sha256,state.mapping));
   }
   return {catalog,apply,selection,continuation};

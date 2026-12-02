@@ -19,6 +19,7 @@ from fastapi.responses import Response
 from pydantic import Field
 
 from .csv_upload import read_csv_upload
+from .comparison import BaselineParameters
 from .data import MAX_BYTES
 from .memory_usage import log_memory
 from .schemas import Mapping, StrictModel, SavedExperiment
@@ -52,16 +53,6 @@ class DeviceCatalog(StrictModel):
     names: list[DeviceName] = Field(default_factory=list)
     waves: list[DeviceWave] = Field(default_factory=list)
     jobs: dict[str, DeviceName] = Field(default_factory=dict)
-
-
-class BaselineParameters(StrictModel):
-    L_uH: float = Field(gt=0, allow_inf_nan=False)
-    rL_ohm: float = Field(ge=0, allow_inf_nan=False)
-    Cw_pF: float = Field(ge=0, allow_inf_nan=False)
-    C_uF: float = Field(gt=0, allow_inf_nan=False)
-    rC_ohm: float = Field(ge=0, allow_inf_nan=False)
-    ESL_nH: float = Field(ge=0, allow_inf_nan=False)
-    Ron_ohm: float = Field(ge=0, allow_inf_nan=False)
 
 
 class BaselineUpdate(StrictModel):
