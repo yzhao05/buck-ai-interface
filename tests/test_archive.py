@@ -39,6 +39,29 @@ def test_device_baseline_is_complete_private_and_versioned(client):
     assert client.post(url, params=device, json={"revision":1,"parameters":revised}).json() == {"revision":2,"parameters":revised}
 
 
+def test_csv_inventory_tracks_uploads_without_results_and_respects_clear(client):
+    url = "/api/archive/csv-inventory"
+    record_data = record()
+    conversation = "/api/archive/conversations/" + record_data["id"]
+    raw = b"time,iL,vo\n0,1,2\n"
+    sha = hashlib.sha256(raw).hexdigest()
+    wave = dict(id=str(uuid.uuid4()), device="pann", epoch=0, sha256=sha,
+                filename="MOSOpen.csv", created=101, mapping=None)
+    record_data["device_catalog"] = {"waves": [wave]}
+    assert client.post(conversation, json=record_data).status_code == 200
+    assert client.post(conversation+"/files/"+sha+"?epoch=0", files={"file":("MOSOpen.csv", raw)}).status_code == 200
+    row, = client.get(url).json()["conversations"]
+    assert row["files"] == [{"filename":"MOSOpen.csv", "sha256":sha}]
+    assert row["uploads"] == [{k:v for k,v in wave.items() if k not in {"id","mapping"}}]
+    assert "messages" not in row
+    assert client.get(url, headers={"X-Archive-Key":"b"*64}).json()["conversations"] == []
+    assert client.post(conversation, json=dict(record_data,file_epoch=1)).status_code == 200
+    row, = client.get(url).json()["conversations"]
+    assert row["file_epoch"] == 1 and row["files"] == row["uploads"] == []
+    client.delete(conversation)
+    assert client.get(url).json()["conversations"][0]["deleted"]
+
+
 def test_incremental_versions_cover_metadata_files_and_tombstones(client):
     r=record();url='/api/archive/conversations/'+r['id']
     headers={'X-Archive-Protocol':'2'}

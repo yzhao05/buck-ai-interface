@@ -42,6 +42,15 @@ def test_comparison_pdf_shows_single_gate_trace(side):
     assert "Measured gate PWM" in text and f"{side} only" in text
 
 
+def test_clustered_gate_edges_survive_chart_decimation():
+    times = np.arange(6000, dtype=float) * 2e-9
+    gate = np.zeros(len(times))
+    gate[[2, 4, 6, 8]] = 1
+    chart = chart_data(np.column_stack((times, times, times, gate)))
+    displayed_edges = np.asarray(chart["time_s"])[1:][np.diff(chart["pwm"]) != 0]
+    np.testing.assert_array_equal(displayed_edges, times[1:][np.diff(gate) != 0])
+
+
 def test_decimated_chart_keeps_gate_pulse_and_model_transient():
     samples=np.zeros((5000,4))
     samples[:,0]=np.arange(len(samples))*1e-7

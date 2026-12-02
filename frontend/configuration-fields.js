@@ -138,20 +138,11 @@ function applyConfigurationChanges(c,{resetConfirmation=false}={}){
 }
 async function configurationCatalog({includeRemote=false}={}){
   const entries=new Map(), add=(item)=>{if(entries.size<300&&!entries.has(item.id))entries.set(item.id,item);};
-  if(includeRemote){
-    const remote=await historicalCsvEntries();
-    entries.incomplete=remote.incomplete;
-    for(const entry of remote.entries)add({id:'csv:'+entry.sha256,kind:'csv',name:entry.filename,entry});
-  }
+  const uploads=await historicalCsvEntries({includeRemote});
+  entries.incomplete=uploads.incomplete;
+  for(const entry of uploads.entries)add({id:'csv:'+entry.sha256,kind:'csv',name:entry.filename,entry});
   const records=[...conversationCache.values()].filter(r=>!savedValue(conversationPrefix+'deleted:'+r.id));
   for(const record of records){
-    const files=await BuckAttachments.list(conversationPrefix+record.id).catch(()=>[]);
-    for(const file of [...files,record.attachment?.deviceSource ? null : record.attachment?.dataset].filter(Boolean)){
-      if(!BuckDevices.ownsFile(record,file.sha256))continue;
-      if(!/^[a-f0-9]{64}$/.test(file.sha256)||typeof file.filename!=='string'||(file.epoch??record.file_epoch??0)!==(record.file_epoch||0))continue;
-      const filename=BuckDevices.fileLabel(record,file);
-      add({id:'csv:'+file.sha256,kind:'csv',name:filename,entry:{conversationId:record.id,epoch:record.file_epoch||0,prefix:conversationPrefix,sha256:file.sha256,filename}});
-    }
     let library=[];try{library=JSON.parse(record.fields?.['controller-image-library']||'[]');}catch{}
     const images=[...(Array.isArray(library)?library:[]),{name:record.fields?.['controller-image-name']||'circuit.png',data_url:record.fields?.['controller-image']},
       ...(record.messages||[]).filter(m=>m.role==='user').flatMap(m=>m.images||[])];

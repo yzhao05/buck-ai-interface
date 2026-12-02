@@ -1524,14 +1524,23 @@ function drawChart(id, channel, predictedChannel) {
   const w = svg.clientWidth, h = 156, left = 48, right = 18, top = 14, bottom = 25;
   svg.setAttribute("viewBox", `0 0 ${w} ${h}`); svg.replaceChildren();
   const t = chart.time_s, ys = chart[channel], ps = chart[predictedChannel];
+  const isGate = channel === "pwm";
   const lo = state.zoom?.[0] ?? t[0], hi = state.zoom?.[1] ?? t[t.length-1];
   const indices = t.map((v,i) => (v >= lo && v <= hi) ? i : -1).filter(i => i >= 0);
-  if (indices.length < 2) return;
+  // At the left edge of a zoomed gate plot, hold the last sampled state.
+  if (isGate && !indices.length) {
+    const next = t.findIndex(value => value > lo);
+    indices.push(next < 0 ? t.length-1 : Math.max(0,next-1));
+  } else if (isGate && indices[0] > 0 && t[indices[0]] > lo) {
+    indices.unshift(indices[0]-1);
+  }
+  if (!isGate && indices.length < 2) return;
   let yMin = Infinity, yMax = -Infinity;
   for (const i of indices) { yMin=Math.min(yMin,ys[i],ps?.[i]??Infinity); yMax=Math.max(yMax,ys[i],ps?.[i]??-Infinity); }
   const pad = Math.max((yMax-yMin)*.12, Math.abs(yMax)*.01, .001); yMin-=pad; yMax+=pad;
+  if (isGate) { yMin = -0.12; yMax = 1.12; }
   const x = v => left+(v-lo)/(hi-lo)*(w-left-right), y = v => h-bottom-(v-yMin)/(yMax-yMin)*(h-top-bottom);
-  if (state.result && !state.savedRun && state.result.train_end_s < hi) {
+  if (chart === state.result?.chart && state.result.train_end_s < hi) {
     const sx = x(Math.max(lo,state.result.train_end_s));
     svg.append(svgNode("rect", {x:sx,y:top,width:Math.max(0,w-right-sx),height:h-top-bottom,fill:"#f1f6f9"}));
     if (state.result.train_end_s >= lo) {
@@ -1539,8 +1548,9 @@ function drawChart(id, channel, predictedChannel) {
       svg.append(svgNode("text",{x:sx+5,y:top+9,fill:"#91a5af","font-size":"8"},tr("留出验证")));
     }
   }
-  for(let k=0;k<4;k++) {
-    const value=yMin+(yMax-yMin)*k/3, yy=y(value);
+  const ticks = isGate ? [0,1] : Array.from({length:4}, (_,k) => yMin+(yMax-yMin)*k/3);
+  for (const value of ticks) {
+    const yy=y(value);
     svg.append(svgNode("line",{x1:left,y1:yy,x2:w-right,y2:yy,stroke:"#e8efef","stroke-dasharray":"3 4"}));
     svg.append(svgNode("text",{x:left-9,y:yy+3,"text-anchor":"end",fill:"#9caeb4","font-size":"9"},fmt(value,3)));
   }
@@ -1549,7 +1559,10 @@ function drawChart(id, channel, predictedChannel) {
     svg.append(svgNode("line",{x1:xx,y1:top,x2:xx,y2:h-bottom,stroke:"#eff3f4"}));
     svg.append(svgNode("text",{x:xx,y:h-7,"text-anchor":"middle",fill:"#a1b1b7","font-size":"9"},fmt(value*1000,3)));
   }
-  const path = values => indices.map((i,j) => `${j?'L':'M'}${x(t[i]).toFixed(2)},${y(values[i]).toFixed(2)}`).join(" ");
+  const path = values => indices.map((i,j) => {
+    const xx = x(Math.max(lo,t[i])).toFixed(2), yy = y(values[i]).toFixed(2);
+    return j && isGate ? `H${xx}V${yy}` : `${j?"L":"M"}${xx},${yy}`;
+  }).join(" ") + (isGate ? ` H${x(hi).toFixed(2)}` : "");
   svg.append(svgNode("path",{d:path(ys),fill:"none",stroke:"#188675","stroke-width":"1.45","stroke-linejoin":"round"}));
   if(ps) svg.append(svgNode("path",{d:path(ps),fill:"none",stroke:"#d89b50","stroke-width":"1.25","stroke-dasharray":"4 3",opacity:".95"}));
   let drag = null;
@@ -1563,7 +1576,9 @@ function drawChart(id, channel, predictedChannel) {
     if(drag!==null) {selection.setAttribute("x",x(Math.min(time,drag)));selection.setAttribute("width",Math.abs(x(time)-x(drag)));}
     let l=0,r=t.length-1;while(l<r){const mid=(l+r)>>1;if(t[mid]<time)l=mid+1;else r=mid;}
     const tip=$("chart-tooltip"); tip.hidden=false;
-    tip.textContent=`${fmt(t[l]*1000,5)} ms\n${tr("测量")} ${fmt(ys[l],5)} ${channel==='current_A'?'A':'V'}`+(ps?`\n${tr("预测")} ${fmt(ps[l],5)}`:"");
+    if (isGate && l > 0 && t[l] > time) l--;
+    const unit = isGate ? "" : channel==="current_A" ? " A" : " V";
+    tip.textContent=`${fmt((isGate ? time : t[l])*1000,5)} ms\n${tr("测量")} ${fmt(ys[l],5)}${unit}`+(ps?`\n${tr("预测")} ${fmt(ps[l],5)}`:"");
     tip.style.left=Math.min(event.clientX+12,window.innerWidth-150)+"px";tip.style.top=Math.max(10,event.clientY-70)+"px";
   };
   overlay.onpointerup = event => {
@@ -1575,7 +1590,22 @@ function drawChart(id, channel, predictedChannel) {
   svg.ondblclick=()=>{state.zoom=null;drawCharts();};
 }
 function drawCharts() {
+  const chart = state.chart;
+  $("chart-empty").hidden = Boolean(chart);
+  $("chart-container").hidden = !chart;
+  $("prediction-legend").hidden = !(chart?.predicted_current_A?.length && chart?.predicted_voltage_V?.length);
+  $("chart-tooltip").hidden = true;
+  const hasGate = Array.isArray(chart?.pwm) && chart.pwm.length > 0 && chart.pwm.length === chart.time_s.length;
+  $("pwm-chart-wrap").hidden = !hasGate;
+  if (!hasGate) $("pwm-chart").replaceChildren();
+  if (!chart) {
+    for (const id of ["current-chart","voltage-chart"]) $(id).replaceChildren();
+    return;
+  }
+  const filename = chart === state.result?.chart ? state.result.filename || state.savedRun?.dataset.filename : null;
+  $("wave-subtitle").textContent = filename || state.dataset?.filename || "";
   drawChart("current-chart","current_A","predicted_current_A"); drawChart("voltage-chart","voltage_V","predicted_voltage_V");
+  if (hasGate) drawChart("pwm-chart","pwm");
   if(state.chart) ui($("chart-caption"), `${state.chart.original_points.toLocaleString()} 计算点 · ${state.chart.display_points.toLocaleString()} 显示点${state.chart.decimated?'（显示已抽样）':''}`);
   $("view-full").classList.toggle("active",!state.zoom); $("view-tail").classList.toggle("active",Boolean(state.zoom));
 }
@@ -1760,7 +1790,7 @@ for (const side of ["left", "right"]) {
 $("leave-identification").onclick=()=>setIdentificationOpen(false);
 $("toggle-import").onclick=()=>toggleSection("toggle-import","import-content","导入波形");
 $("view-full").onclick=()=>{state.zoom=null;drawCharts();};
-$("view-tail").onclick=()=>{if(state.chart){const t=state.chart.time_s;const frequency=(!state.savedRun && state.result?.options.frequency_hz) || Number($("frequency").value)*1000;state.zoom=[Math.max(t[0],t[t.length-1]-10/frequency),t[t.length-1]];drawCharts();}};
+$("view-tail").onclick=()=>{if(state.chart){const t=state.chart.time_s;const frequency=(state.chart===state.result?.chart && state.result.options.frequency_hz) || Number($("frequency").value)*1000;state.zoom=[Math.max(t[0],t[t.length-1]-10/frequency),t[t.length-1]];drawCharts();}};
 $("chat-form").onsubmit=event=>{event.preventDefault();void sendMessage($("chat-input").value);};
 $("toggle-chat-compose").onclick=()=>setComposerCollapsed(!$("chat-form").classList.contains("compose-collapsed"));
 $("compact-chat-images").onclick=()=>setComposerCollapsed(false);

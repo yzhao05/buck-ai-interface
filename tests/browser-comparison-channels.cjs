@@ -12,10 +12,22 @@ const {chromium}=require(require.resolve('playwright-core',{paths:[__dirname,pat
     await page.waitForFunction(()=>state.connected && activeConversation && !historyLocked());
     for (const [n,gate] of [[1,false],[2,true],[3,false],[4,true]]) {
       const name=n+'.csv';
-      const lines=Array.from({length:150},(_,i)=>[i*1e-7,2+n+i*.001,12+.1*Math.sin(i),...(gate?[0]:[])].join(','));
+      const lines=Array.from({length:150},(_,i)=>[i*1e-7,2+n+i*.001,12+.1*Math.sin(i),...(gate?[Number(n===4 && i%10<4)]:[])].join(','));
       await page.locator('#csv-file').setInputFiles({name,mimeType:'text/csv',
         buffer:Buffer.from([gate?'time,iL,vo,pwm':'time,iL,vo',...lines].join('\n'))});
       await page.waitForFunction(f=>state.dataset?.filename===f && state.summary && !historyLocked(),name);
+      const charts=page.locator('#chart-container svg:visible');
+      assert.equal(await charts.count(),gate ? 3 : 2);
+      if (gate) {
+        const path=page.locator('#pwm-chart path');
+        const d=await path.getAttribute('d');
+        assert.match(d,/H[\d.]+V[\d.]+/);
+        assert.equal(new Set([...d.matchAll(/V([\d.]+)/g)].map(m=>m[1])).size,n===4 ? 2 : 1);
+        await page.locator('#view-tail').click();
+        assert.equal(await charts.count(),3);
+        assert.match(await path.getAttribute('d'),/^M/);
+        await page.locator('#view-full').click();
+      } else assert.equal(await page.locator('#pwm-chart path').count(),0);
     }
     await page.locator('#comparison-mode').selectOption('compare');
     const ids=await page.evaluate(()=>Object.fromEntries(BuckDevices.listWaves().map(w=>[w.filename,w.id])));

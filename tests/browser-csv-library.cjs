@@ -20,8 +20,16 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   assert(await page.locator('#results-card').isHidden());
   assert(await page.locator('#current-chart path').count()>0);
   const source=await page.evaluate(()=>({id:activeConversation.id,sha:state.dataset.sha256,prefix:conversationPrefix}));
+  await page.locator('#enter-identification').click();
+  await page.locator('#fit-method').selectOption('weighted_integral');
+  await page.locator('#end-ms').fill('0.8');
+  await page.locator('#identify').click();
+  await page.waitForFunction(()=>state.result && !state.job);
+  await ready();
   await upload('second.csv',raw.replaceAll('12.', '12.1'));
   const secondSha=await page.evaluate(()=>state.dataset.sha256);assert.notEqual(secondSha,source.sha);
+  // The unfitted second upload is no longer the active attachment either.
+  await upload('first.csv',raw);
   await page.locator('#sync-now').click();await ready();
   await page.locator('#new-chat').click();await ready();
   const destination=await page.evaluate(()=>activeConversation.id);
@@ -35,6 +43,12 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   // Remove both local source blobs: the menu must still discover the old,
   // no-longer-attached first file from the server archive.
   await page.evaluate(async source=>{clearTimeout(archiveTimer);archiveApplying=true;await BuckAttachments.remove(source.prefix+source.id);},source);
+  await page.route('**/api/archive/csv-inventory', route=>route.abort());
+  await openMenu();
+  assert.equal(await page.locator(`.csv-library-item[data-conversation-id="${source.id}"]`).count(),2,
+    'An unavailable archive listing must retain both uploads, including the one without a fit');
+  await closeMenu();
+  await page.unroute('**/api/archive/csv-inventory');
   await openMenu();assert.equal(await page.locator('.csv-library-item').count(),3);
   const second=()=>page.locator(`.csv-library-item[data-conversation-id="${source.id}"][data-sha256="${secondSha}"]`);
   await second().click();await ready();
@@ -56,6 +70,9 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   assert.equal(await page.locator('#file-name').textContent(),'second.csv');
   assert((await page.locator('#notice-text').textContent()).includes('deleted'));
   await openMenu();assert.equal(await page.locator(`.csv-library-item[data-conversation-id="${source.id}"]`).count(),0);await closeMenu();
+  assert.equal(await page.evaluate(async id=>[...(await configurationCatalog({includeRemote:true})).values()]
+    .some(item=>item.kind==="csv" && item.entry.conversationId===id),source.id),false,
+    'Chat must honor the same deletion as the menu');
   await page.evaluate(()=>{archiveApplying=false;});
   await page.locator('#sync-now').click();await ready();
   await page.reload();await ready();
@@ -76,7 +93,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   await page.locator('#apply-mapping').click();await ready();
   assert(await page.locator('#chart-container').isVisible(),'Corrected mappings must automatically show waveforms');
   assert(await page.locator('#identification-form').isHidden());
-  assert.equal(fits,0,'Uploading/reusing CSVs must not start identification');
+  assert.equal(fits,1,'Only the explicitly requested identification should run');
   assert.deepEqual(errors,[]);
   console.log('PASS: automatic waveform, replaced-file history, current-chat reuse, remote-only recovery, deletion/clear protection, reload, bilingual menu and responsive layout.');
  }finally{await browser.close();}

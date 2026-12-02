@@ -124,6 +124,39 @@ class ArchiveStore:
         row = db.execute("SELECT revision FROM archive_versions WHERE owner=? AND id=?", (owner, identifier)).fetchone()
         return row['revision'] if row else None
 
+    def csv_inventory(self, owner):
+        with self.connect() as db:
+            db.execute("BEGIN")
+            records = {}
+            for row in db.execute("""SELECT id, deleted,
+                    coalesce(json_extract(payload,'$.file_epoch'),0) AS epoch,
+                    coalesce(json_extract(payload,'$.updated'),0) AS updated,
+                    json_extract(payload,'$.device_catalog.waves') AS waves,
+                    json_extract(payload,'$.attachment.dataset.sha256') AS attached_sha,
+                    json_extract(payload,'$.attachment.dataset.filename') AS attached_name,
+                    json_extract(payload,'$.attachment.device') AS device,
+                    json_extract(payload,'$.attachment.csvEpoch') AS attached_epoch,
+                    json_type(payload,'$.attachment.deviceSource') AS source_type
+                    FROM conversations WHERE owner=?""", (owner,)):
+                epoch = row["epoch"]
+                # The menu needs upload ownership, not mapping revisions, chat messages or result snapshots.
+                uploads = {}
+                if row["attached_sha"] and row["attached_name"] and row["source_type"] in (None, "null") and (row["attached_epoch"] or 0) == epoch:
+                    uploads[(row["device"] or "", row["attached_sha"])] = dict(device=row["device"] or "",
+                        sha256=row["attached_sha"], filename=row["attached_name"], created=0, epoch=epoch)
+                for w in json.loads(row["waves"] or "[]"):
+                    key = (w["device"], w["sha256"])
+                    if w.get("epoch", 0) == epoch and w["created"] >= uploads.get(key, {}).get("created", 0):
+                        uploads[key] = dict(device=w["device"], sha256=w["sha256"], filename=w["filename"],
+                                            created=w["created"], epoch=epoch)
+                records[row["id"]] = dict(id=row["id"], deleted=bool(row["deleted"]), file_epoch=epoch,
+                                          updated=row["updated"], uploads=list(uploads.values()), files=[])
+            for row in db.execute("SELECT id,epoch,sha,filename FROM files WHERE owner=?", (owner,)):
+                record = records.get(row["id"])
+                if record and not record["deleted"] and record["file_epoch"] == row["epoch"]:
+                    record["files"].append(dict(sha256=row["sha"], filename=row["filename"]))
+            return list(records.values())
+
     def get(self, owner, identifier, verify=True):
         with self.connect() as db:
             db.execute("BEGIN")
@@ -238,6 +271,12 @@ def owner(x_archive_key: str = Header(...)):
 @router.get("")
 def index(account=Depends(owner), x_archive_protocol: str = Header(default='')):
     return {"conversations":store.index(account, versions=x_archive_protocol == '2')}
+
+
+@router.get("/csv-inventory")
+def csv_inventory(response: Response, account=Depends(owner)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return {"conversations": store.csv_inventory(account)}
 
 
 @router.get("/device-baseline")

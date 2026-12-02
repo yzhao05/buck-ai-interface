@@ -71,9 +71,14 @@ function sample(name,offset) {
       assert(await menu.getByRole("option",{name:"pann",exact:true}).isVisible());
     } finally { await pickerTest.close(); }
     await choose("A"); await upload("a-first.csv",0); await upload("a-second.csv",.2);
+    const previousEntry=await page.evaluate(async()=>(await historicalCsvEntries()).entries[0]);
     assert.deepEqual(await names(),["a-first.csv","a-second.csv"]);
     await page.evaluate(()=>saveIdentificationPlan({version:2,parser:"deepseek",status:"paused",methods:["weighted_integral","pann"],done:[],changes:{},filename:"a-second.csv"}));
     await choose("B"); assert.deepEqual(await names(),[]);
+    assert.equal(await page.evaluate(async entry=>{
+      try {await historicalCsvFile(entry);return false;} catch {return true;}
+    },previousEntry),true,"A retained menu selection must expire after switching devices");
+    assert.equal(await page.locator("#chart-container path").count(),0);
     assert.equal(await page.evaluate(()=>currentIdentificationPlan()),null);
     await upload("b.csv",.2);
     await page.evaluate(()=>restoreAttachment({...activeConversation.attachment,device:"A",dataset:{...state.dataset,filename:"wrong-device.csv"}}));
@@ -91,6 +96,7 @@ function sample(name,offset) {
     await page.waitForFunction(id=>activeConversation.id!==id,owner);
     await choose("A",true);
     await page.locator("#device-workspace-restore").click();await ready();
+    await page.waitForFunction(()=>state.dataset?.filename==="a-second.csv" && !historyLocked());
     assert.deepEqual(await names(),["a-first.csv","a-second.csv"]);
     assert.deepEqual(await page.evaluate(async()=>({
       owner:state.deviceWaveSource?.conversationId,

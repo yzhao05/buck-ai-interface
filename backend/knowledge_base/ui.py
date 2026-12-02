@@ -31,9 +31,9 @@ entry('language', '顶部语言与服务状态', 'language-toggle connection-sta
 entry('csv-upload', '导入波形：拖入或选择 PLECS CSV', 'csv-file dropzone',
       '上传 导入 CSV 波形 upload import waveform',
       '点击上传区或拖入 CSV，每个文件最大 32 MiB，不设行数上限。从选择 CSV 到波形检查共用 2 分钟上限。提示会标明失败环节，有 HTTP 响应时可依状态码和服务端说明排查；若显示已接收但波形检查失败，可在当前数据上更正列映射后重新检查。使用本地后端时，也可在连接设置保存包含实验 CSV 的文件夹，再告诉助手文件名。助手可递归搜索该目录，找到明确匹配后直接加载，同名文件可用相对路径区分。导入后读取列、建议映射并检查数据，不会仅因上传就开始参数辨识。需要时间、电感电流、输出电压；实际 PWM 列可选。接着核对信号与单位映射。')
-entry('csv-library', '已有实验示例与历史 CSV', 'load-demo empty-demo toggle-csv-library csv-library-list csv-library-menu',
+entry('csv-library', '内置实验示例与设备上传的历史 CSV', 'load-demo empty-demo toggle-csv-library csv-library-list csv-library-menu',
       '示例 历史CSV 下拉 文件列表 demo historical CSV library',
-      '加载已有实验示例（空波形区的加载实验示例也是同一入口）加载项目示例数据，不生成一次新的实测实验。旁边下拉箭头展开/收起历史 CSV 列表，点击聊天区不会自动收起；列表内按Esc可收起。点击文件后收起列表并加载到当前会话；这不等于切换到文件原来的会话。加载失败时先检查备份状态或重新上传原文件。', 'frontend/csv-library.js')
+      '加载内置实验示例（空波形区的加载实验示例也是同一入口）加载项目示例数据，不生成一次新的实测实验。旁边下拉箭头展开/收起当前设备历次上传的 CSV 列表，包含还没有做参数辨识的文件。点击聊天区不会自动收起；列表内按Esc可收起。点击文件后收起列表并加载到当前会话；这不等于切换到文件原来的会话。加载失败时先检查备份状态或重新上传原文件。', 'frontend/csv-library.js')
 entry('csv-clear', '清除当前数据 ×', 'clear-data file-info',
       '清除 数据 删除CSV clear current data',
       '文件名旁的 × 清除当前后端数据集并重置实验显示。会话使用过具名设备工作区时，已归档的各设备 CSV 仍可从历史列表重新加载。始终只用默认工作区的会话同时清除本会话的 CSV 附件。已有辨识摘要仍保留。任务运行期间请等待任务结束。')
@@ -172,9 +172,9 @@ entry('plan', '辨识计划面板：折叠、继续、取消与关闭', 'identif
 entry('statistics', '右侧波形统计卡片', 'stat-voltage stat-current stat-duration stat-points',
       '平均输出电压 电感电流RMS 数据时长 数据点 时间加权 statistics RMS duration',
       '平均输出电压单位V、电感电流RMS单位A，均为当前已分析数据全段的时间加权统计；数据时长单位ms。不是参数真值、不是留出RMSE，也不随图形局部缩放变成该局部统计。')
-entry('waveform', '波形观测：全段 / 末10周期 / 框选缩放', 'view-full view-tail current-chart voltage-chart chart-container chart-tooltip',
+entry('waveform', '波形观测：全段 / 末10周期 / 框选缩放', 'view-full view-tail current-chart voltage-chart pwm-chart chart-container chart-tooltip',
       '全段 末10周期 波形 缩放 双击 测量 模型预测 waveform zoom full tail',
-      '全段清除缩放；末10周期按当前波形终点和使用的开关频率显示末段。拖动框选放大、双击还原，悬停显示读数。青色为测量、橙色虚线为预测，横轴ms，电流A、电压V。显示波形会抽样，辨识使用完整所选数据；缩放不修改训练区间或重新计算。')
+      '全段清除缩放；末10周期按当前波形终点和使用的开关频率显示末段。拖动框选放大、双击还原，悬停显示读数。青色为测量、橙色虚线为预测，横轴ms，电流A、电压V。导入后显示电流和电压；若映射了实际门极 PWM，第三张图按 0/1 阶梯显示实测门极，与前两张图同步缩放。显示波形会抽样，辨识使用完整所选数据；缩放不修改训练区间或重新计算。')
 entry('result-library', '参数辨识结果卡片与历史结果下拉', 'results-card toggle-result-library result-library-menu result-library-list result-archive-note',
       '历史结果 下拉 已保存结果 snapshot result library',
       '标题旁下拉箭头展开/收起当前设备在本会话中的辨识记录，点击其他区域保持展开；列表内按Esc可收起。点击记录后收起列表并切换右侧查看的结果及其真值对照，不启动新计算，不把该结果配置自动覆盖到左侧。若后端完整结果过期，仍可显示持久摘要；缺少完整波形/诊断时应说明。', 'frontend/experiments.js')

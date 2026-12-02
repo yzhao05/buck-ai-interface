@@ -46,8 +46,8 @@
         <label class="dropzone" id="dropzone" for="csv-file"><span class="upload-icon" aria-hidden="true">↥</span><strong>拖入 PLECS CSV</strong><span>或点击选择文件 · 最大 32 MiB</span><input type="file" id="csv-file" accept=".csv,text/csv"></label>
         <p id="csv-import-status" role="status" hidden></p>
         <div class="csv-library">
-          <div class="csv-library-heading"><button type="button" class="button ghost" id="load-demo">加载已有实验示例</button><button type="button" id="toggle-csv-library" class="section-toggle" aria-label="选择历史 CSV" aria-expanded="false" aria-controls="csv-library-menu">⌄</button></div>
-          <div id="csv-library-menu" class="csv-library-menu" hidden><p class="field-note">选择后自动加载到当前会话。</p><div id="csv-library-list"></div><p id="csv-library-status" class="field-note" role="status"></p></div>
+          <div class="csv-library-heading"><button type="button" class="button ghost" id="load-demo">加载内置实验示例</button><button type="button" id="toggle-csv-library" class="section-toggle" aria-label="选择历史 CSV" aria-expanded="false" aria-controls="csv-library-menu">⌄</button></div>
+          <div id="csv-library-menu" class="csv-library-menu" hidden><p class="field-note">当前设备已上传的 CSV 均可选择，无需先做参数辨识。</p><div id="csv-library-list"></div><p id="csv-library-status" class="field-note" role="status"></p></div>
         </div>
         <div id="file-info" class="file-info" hidden><span id="file-name"></span><button id="clear-data" title="清除当前数据" aria-label="清除当前数据">×</button><small id="file-rows"></small></div>
         <details id="mapping-details" class="mapping"><summary>信号与单位映射 <span>⌄</span></summary><div class="mapping-fields">
@@ -282,12 +282,16 @@
         <article class="metric"><span>数据时长</span><strong id="stat-duration">—<small>ms</small></strong><small id="stat-points">尚未导入数据</small><span class="metric-symbol">t</span></article>
       </div>
       <section class="card waveform-card">
-        <div class="card-heading"><div><h2>波形观测 <span class="live-dot"></span></h2><p id="wave-subtitle">PLECS 导出 · 电流与电压</p></div><div class="segmented"><button id="view-full" class="active">全段</button><button id="view-tail">末 10 周期</button></div></div>
-        <div class="chart-legend"><span><i class="line teal"></i>测量波形</span><span><i class="line orange dashed"></i>模型预测</span><span class="right-legend">拖动框选放大 · 双击还原</span></div>
+        <div class="card-heading"><div><h2>波形观测 <span class="live-dot"></span></h2><p id="wave-subtitle">PLECS 导出波形</p></div><div class="segmented"><button id="view-full" class="active">全段</button><button id="view-tail">末 10 周期</button></div></div>
+        <div class="chart-legend"><span><i class="line teal"></i>测量波形</span><span id="prediction-legend" hidden><i class="line orange dashed"></i>模型预测</span><span class="right-legend">拖动框选放大 · 双击还原</span></div>
         <div id="chart-empty" class="chart-empty"><div class="empty-wave" aria-hidden="true">∿</div><h3>等待你的第一条波形</h3><p>上传仿真 CSV，或加载已有 PLECS 实验，<br>开始检查电路的动态响应。</p><button class="button secondary" id="empty-demo">加载实验示例 →</button></div>
         <div id="chart-container" hidden>
           <div class="chart-title"><span>电感电流 <b>i<sub>L</sub></b></span><small>A</small></div><div class="plot-wrap"><svg id="current-chart" role="img" aria-label="电感电流测量与预测波形"></svg></div>
           <div class="chart-title"><span>输出电压 <b>v<sub>o</sub></b></span><small>V</small></div><div class="plot-wrap"><svg id="voltage-chart" role="img" aria-label="输出电压测量与预测波形"></svg></div>
+          <div id="pwm-chart-wrap" hidden>
+            <div class="chart-title"><span id="pwm-chart-title">实际门极 PWM</span><small>0 / 1</small></div>
+            <div class="plot-wrap"><svg id="pwm-chart" role="img" aria-labelledby="pwm-chart-title"></svg></div>
+          </div>
           <div class="chart-caption"><span id="chart-caption"></span><span>时间 / ms</span></div>
         </div>
       </section>

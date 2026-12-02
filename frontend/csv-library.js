@@ -4,37 +4,48 @@ let csvLibraryGeneration = 0;
 function closeCsvLibrary() {
   csvLibraryGeneration++;
   $("csv-library-menu").hidden = true;
+  $("csv-library-list").replaceChildren();
   $("toggle-csv-library").setAttribute("aria-expanded", "false");
   $("toggle-csv-library").disabled=historyLocked() || !activeConversation;
 }
-async function historicalCsvEntries() {
-    const prefix=conversationPrefix;
+async function historicalCsvEntries({includeRemote=true}={}) {
+    const prefix=conversationPrefix, scope=BuckDevices.current().scope;
     renderHistory();
-    const records = [...conversationCache.values()].filter(r=>!savedValue(prefix+"deleted:"+r.id)).sort((a,b)=>b.updated-a.updated);
+    const records = new Map(conversationCache);
+    const remote = new Map();
     let incomplete = false;
-    const groups = await Promise.all(records.map(async record=>{
-      const epoch = record.file_epoch || 0, files = new Map();
+    if (includeRemote && archiveEnabled && state.connected) {
+      try {
+        const inventory=await archiveRequest("/csv-inventory");
+        for (const row of inventory.conversations) remote.set(row.id,row);
+      } catch { incomplete=true; }
+    }
+    const ids = new Set([...records.keys(), ...remote.keys()]);
+    const groups = await Promise.all([...ids].map(async id=>{
+      const local=records.get(id), server=remote.get(id);
+      if (server?.deleted || savedValue(prefix+"deleted:"+id)) return [];
+      const epoch=Math.max(local?.file_epoch || 0, server?.file_epoch || 0);
+      const record=(local && (local.file_epoch || 0)===epoch) ? {...local} : {id,file_epoch:epoch};
+      const currentServer=server?.file_epoch===epoch ? server : null;
+      const waves=[...(record.device_catalog?.waves || []).filter(w=>w.epoch===epoch), ...(currentServer?.uploads || [])];
+      record.device_catalog={...record.device_catalog,waves};
+      const files = new Map();
       const add = file=>{
         if (/^[a-f0-9]{64}$/.test(file?.sha256) && typeof file.filename === "string") files.set(file.sha256, file);
       };
+      for (const file of currentServer?.files || []) add(file);
+      for (const upload of waves) add(upload);
       try {
         for (const file of await BuckAttachments.list(prefix+record.id)) if ((file.epoch || 0)===epoch) add(file);
       } catch { incomplete = true; }
       const attached = record.attachment;
       if (attached && !attached.deviceSource && (attached.csvEpoch || 0)===epoch) add(attached.dataset);
-      if (archiveEnabled && state.connected) {
-        try {
-          const remote = await archiveRequest(`/conversations/${record.id}`, {timeout:5000});
-          // A remote deletion/clear wins over stale local files, even before sync.
-          if (remote.deleted || (remote.record.file_epoch || 0)>epoch) return [];
-          if ((remote.record.file_epoch || 0)===epoch) for (const file of remote.files) add(file);
-        } catch(error) { if (error.status!==404) incomplete = true; }
-      }
-      return [...files.values()].filter(file=>BuckDevices.ownsFile(record,file.sha256)).map(file=>({conversationId:record.id, epoch, prefix,
-        sha256:file.sha256, filename:BuckDevices.fileLabel(record,file), updated:record.updated}));
+      return [...files.values()].filter(file=>BuckDevices.ownsFile(record,file.sha256)).map(file=>({conversationId:record.id, epoch, prefix, scope,
+        fromInventory:Boolean(currentServer), sha256:file.sha256, filename:BuckDevices.fileLabel(record,file),
+        updated:Math.max(record.updated || 0, currentServer?.updated || 0)}));
     }));
-    if(prefix!==conversationPrefix)throw new Error("会话、数据或设置已变化，本次操作未应用。请按当前界面重新发送指令。");
-    return {entries:groups.flat(), incomplete};
+    if(scope!==BuckDevices.current().scope)throw new Error("会话、数据或设置已变化，本次操作未应用。请按当前界面重新发送指令。");
+    return {entries:groups.flat().sort((a,b)=>b.updated-a.updated), incomplete};
 }
 async function toggleCsvLibrary() {
   if (!$("csv-library-menu").hidden) { closeCsvLibrary(); return; }
@@ -56,7 +67,7 @@ async function toggleCsvLibrary() {
       detail.textContent=new Date(entry.updated).toLocaleString(window.BuckI18n.language==="en" ? "en-GB" : "zh-CN")+" · "+entry.conversationId.slice(0,8);
       button.append(name,detail);
       button.onclick=()=>{
-        if(historyLocked())return;
+        if(historyLocked() || generation!==csvLibraryGeneration || entry.scope!==BuckDevices.current().scope)return;
         closeCsvLibrary();void importData(null,signal=>historicalCsvFile(entry,signal));
       };
       $("csv-library-list").append(button);
@@ -64,13 +75,17 @@ async function toggleCsvLibrary() {
     ui($("csv-library-status"), incomplete
       ? "部分历史文件暂时无法查询，已显示可找到的 CSV；请检查连接后重试。"
       : entries.length ? "同一会话中内容相同的 CSV 只显示一次。" : "暂无历史 CSV，上传后会自动加入此列表。");
-  } catch { ui($("csv-library-status"), "历史 CSV 列表读取失败，请稍后重试。"); }
+  } catch { if (generation===csvLibraryGeneration) ui($("csv-library-status"), "历史 CSV 列表读取失败，请稍后重试。"); }
   finally { state.busy=false;controls(); }
 }
 async function historicalCsvFile(entry,signal) {
   const stillAvailable = ()=> {
+    if (entry.scope && entry.scope!==BuckDevices.current().scope)
+      throw new Error("会话、数据或设置已变化，本次操作未应用。请按当前界面重新发送指令。");
     const record=readConversation(entry.conversationId);
-    return entry.prefix===conversationPrefix && record && (record.file_epoch || 0)===entry.epoch
+    const epoch=record?.file_epoch || 0;
+    return entry.prefix===conversationPrefix
+      && (record && epoch===entry.epoch || entry.fromInventory && epoch<=entry.epoch)
       && !savedValue(entry.prefix+"deleted:"+entry.conversationId);
   };
   if (!stillAvailable()) throw new Error("此 CSV 所属会话已删除或数据已清除，请重新选择。");
@@ -79,7 +94,7 @@ async function historicalCsvFile(entry,signal) {
   if (blob && await csvDigest(blob)!==entry.sha256) blob=null;
   if (archiveEnabled && state.connected) {
     try {
-      const remote=await archiveRequest(`/conversations/${entry.conversationId}`,{timeout:5000,signal});
+      const remote=await archiveRequest(`/conversations/${entry.conversationId}?verify=false`,{signal});
       if (remote.deleted || (remote.record.file_epoch || 0)>entry.epoch) throw new Error("deleted");
     } catch(error) {
       if(error.message==="deleted") throw new Error("此 CSV 所属会话已删除或数据已清除，请重新选择。");
