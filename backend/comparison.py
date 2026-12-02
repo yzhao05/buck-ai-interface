@@ -66,6 +66,7 @@ class Parameter(Evidence):
     key: Text
     label: Text
     unit: Text
+    baseline: float | None = Field(default=None, ge=0)
     a: Number | None
     b: Number | None
     statusA: Status

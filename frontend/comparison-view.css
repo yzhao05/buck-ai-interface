@@ -8,6 +8,11 @@
 .compare-selects { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
 .comparison-card label { display: grid; gap: 5px; min-width: 0; }
 .comparison-card select { width: 100%; text-overflow: ellipsis; }
+.compare-method-heading { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; margin-bottom:14px; }
+.compare-method-heading h2 { margin:0; }
+.compare-method-heading select { width:auto; max-width:100%; }
+.baseline-fields { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,135px),1fr)); gap: 8px 12px; min-width: 0; margin: 10px 0 12px; padding: 0; border: 0; }
+.baseline-fields input { width: 100%; min-width: 0; }
 .compare-swatch { display: inline-block; width: 17px; border-top: 2px solid #147b70; vertical-align: middle; }
 .compare-swatch.second { border-top: 2px dashed #b66a22; }
 .comparison-card .field-note { margin: 8px 0; overflow-wrap: anywhere; }
@@ -23,7 +28,8 @@
 .compare-param { padding: 10px 0; border-top: 1px solid var(--line); }
 .compare-param header { display: flex; justify-content: space-between; gap: 6px; }
 .compare-param header small { color: var(--muted); }
-.compare-param-line { display: grid; grid-template-columns: 1em minmax(26px,1fr) minmax(75px,auto); gap: 7px; align-items: center; margin-top: 4px; font-size: 11px; }
+.compare-param-line { display: grid; grid-template-columns: 5em minmax(26px,1fr) minmax(75px,auto); gap: 7px; align-items: center; margin-top: 4px; font-size: 11px; }
+.compare-param-line.baseline i { background:#647785; }
 .compare-param-track { background: #eef3f2; height: 6px; border-radius: 4px; overflow: hidden; }
 .compare-param-track i { display: block; height: 100%; background: #147b70; }
 .compare-param-line.second i { background: #b66a22; }

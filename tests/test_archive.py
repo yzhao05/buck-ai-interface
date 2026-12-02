@@ -21,6 +21,24 @@ def record():
             "messages":[{"id":"one","created":100,"role":"user","content":"hello"}],"attachment":None}
 
 
+def test_device_baseline_is_complete_private_and_versioned(client):
+    url = "/api/archive/device-baseline"
+    device = {"device": "Bench A"}
+    values = dict(L_uH=82.123456789, rL_ohm=.31, Cw_pF=39, C_uF=470,
+                  rC_ohm=.18, ESL_nH=18, Ron_ohm=0)
+    update = {"revision": 0, "parameters": values}
+    for invalid in [dict(values, L_uH=0), dict(values, C_uF=0), dict(values, Cw_pF=-1),
+                    {k:v for k,v in values.items() if k != "ESL_nH"}]:
+        assert client.post(url, params=device, json=dict(update, parameters=invalid)).status_code == 422
+    assert client.post(url, params=device, json=update).json() == dict(update, revision=1)
+    assert client.post(url, params=device, json=update).status_code == 409
+    assert client.get(url, params=device).json()["parameters"] == values
+    assert client.get(url).json()["parameters"] is None
+    assert client.get(url, params=device, headers={"X-Archive-Key":"b"*64}).json()["parameters"] is None
+    revised = dict(values, C_uF=473.25)
+    assert client.post(url, params=device, json={"revision":1,"parameters":revised}).json() == {"revision":2,"parameters":revised}
+
+
 def test_incremental_versions_cover_metadata_files_and_tombstones(client):
     r=record();url='/api/archive/conversations/'+r['id']
     headers={'X-Archive-Protocol':'2'}

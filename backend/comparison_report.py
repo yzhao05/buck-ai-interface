@@ -105,13 +105,13 @@ def build_comparison_pdf(body: ComparisonReport) -> bytes:
         labels = {"estimated":t("估计","Estimated"), "weak":t("弱可辨识","Weak"), "fixed":t("固定","Fixed"),
                   "ignored":t("忽略","Omitted"),"unobservable":t("不可辨识","Unobservable"),"unavailable":"—",
                   "unknown":t("状态未知","Status unknown")}
-        rows=[[t("参数","Parameter"),*sides,t("差值 B−A","Difference B−A")]]
+        rows=[[t("参数","Parameter"),t("设备基准","Baseline"),*sides,t("差值 B−A","Difference B−A")]]
         for row in pair.parameters:
             comparable = row.statusA in ("estimated","weak") and row.statusB in ("estimated","weak")
             delta = row.b-row.a if comparable and row.a is not None and row.b is not None else None
-            rows.append([f"{row.label} ({row.unit})",f"{num(row.a)} · {labels[row.statusA]}",
+            rows.append([f"{row.label} ({row.unit})",num(row.baseline),f"{num(row.a)} · {labels[row.statusA]}",
                          f"{num(row.b)} · {labels[row.statusB]}",num(delta)])
-        grid=Table([[p(v) for v in row] for row in rows],colWidths=(159,115,115,105),repeatRows=1)
+        grid=Table([[p(v) for v in row] for row in rows],colWidths=(128,68,103,103,92),repeatRows=1)
         grid.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#deefed")),
                                   ("VALIGN",(0,0),(-1,-1),"TOP"),("LINEBELOW",(0,0),(-1,-1),.3,colors.lightgrey)]))
         story.append(grid)

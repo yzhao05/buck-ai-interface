@@ -60,8 +60,31 @@ document.addEventListener("DOMContentLoaded", () => {
     return ["a","b"].map(side => runs.find(r => r.id === ids["run-" + side]));
   }
 
+  const pannComparison = () => input("method").value === "pann";
+  function matchesMethod(run) {
+    const filter = input("method").value, result = run.result || {}, options = result.options || {};
+    if (!filter) return true;
+    if ((options.method || result.method) !== filter) return false;
+    if (!pannComparison()) return true;
+    const statuses = result.diagnostics?.parameter_status;
+    return options.mode === "FULL_STAGE" && Boolean(result.mapping?.pwm) &&
+      (options.pwm_source === "measured" || result.diagnostics?.drive_source === "measured PWM") &&
+      BuckCircuit.parts.every(([key,option]) => options[option] == null &&
+        (statuses ? statuses[key] === "estimate" : Object.hasOwn(options,option)) &&
+        Number.isFinite(result.parameters?.[key]));
+  }
+
+  function alignPannWaves() {
+    for (const side of ["a","b"]) {
+      const run = runs.find(row => row.id === ids["run-"+side]);
+      ids["wave-"+side] = waves.find(wave => runUsesWave(run,wave))?.id || "";
+    }
+    populate("wave",waves);
+  }
+
   function runUsesWave(run, wave) {
-    const hash=run?.dataset?.sha256 || run?.result?.file_sha256;
+    const hash=run?.result?.file_sha256 || run?.dataset?.sha256;
+    if (run?.dataset?.sha256 && run.dataset.sha256 !== hash) return false;
     const mapping=run?.result?.mapping;
     return Boolean(wave && hash && hash===wave.sha256 && mapping &&
       ["time","current","voltage","pwm","time_unit","current_unit","voltage_unit"].every(key =>
@@ -114,13 +137,16 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     if (!active()) return;
     if (!device) { populate("wave",waves); populate("run",runs); render(); return; }
-    const nextWaves = [...BuckDevices.listWaves()].sort(byTime);
-    const nextRuns = [...BuckDevices.listRuns()].sort(byTime);
+    // A recovered or copied conversation can refer to the same identification job.
+    const nextRuns = mergeExperiments(BuckDevices.listRuns().filter(matchesMethod)).sort(byTime);
+    const nextWaves = BuckDevices.listWaves().filter(wave => !pannComparison() ||
+      nextRuns.some(run => runUsesWave(run,wave))).sort(byTime);
     const key = JSON.stringify([nextWaves, nextRuns].map(rows => rows.map(r => [r.id,r.updated,r.created,r.filename])));
     if (key === catalogKey) return;
     catalogKey = key; waves = nextWaves; runs = nextRuns;
     const before = fields.map(name => ids[name]);
     choosePair("wave", waves); alignDefaultRuns(); choosePair("run", runs);
+    if (pannComparison() && autoSelectWaves) alignPannWaves();
     if (fields.some((name, i) => ids[name] !== before[i])) resetAssessment();
     if (ids["wave-a"] !== before[0] || ids["wave-b"] !== before[1] || loadError) void loadPair();
     else render();
@@ -129,7 +155,7 @@ document.addEventListener("DOMContentLoaded", () => {
   async function loadPair() {
     const version = ++loadVersion, scope = currentScope;
     const pair = [ids["wave-a"], ids["wave-b"]];
-    loadError = ""; loaded = []; loading = pair.every(Boolean);
+    loadError = ""; loaded = []; loading = pair.every(Boolean) && pair[0] !== pair[1];
     render();
     if (!loading) return;
     try {
@@ -213,7 +239,8 @@ document.addEventListener("DOMContentLoaded", () => {
       const [statusA,statusB] = pair.map(({result}) => parameterStatus(result,key,option));
       if ([statusA,statusB].every(v => v==="unavailable" || v==="ignored")) continue;
       const [a,b] = pair.map(({result},i) => ["unavailable","unobservable","ignored"].includes([statusA,statusB][i]) ? null : result.parameters[key]*scale);
-      rows.push({key,label:tr(label),unit,a,b,statusA,statusB});
+      const baseline = window.BuckDeviceBaseline?.value(key) ?? null;
+      rows.push({key,label:tr(label),unit,baseline,a,b,statusA,statusB});
     }
     return rows;
   }
@@ -223,7 +250,7 @@ document.addEventListener("DOMContentLoaded", () => {
     container.replaceChildren();
     const rows=parameterRows();
     input("scale-note").hidden=rows.length===0;
-    for (const {key,label,unit,a,b,statusA,statusB} of rows) {
+    for (const {key,label,unit,baseline,a,b,statusA,statusB} of rows) {
       const block=document.createElement("div"), header=document.createElement("header"), title=document.createElement("strong");
       block.className="compare-param"; block.dataset.parameter=key;
       title.textContent=label+" ("+unit+")"; header.append(title);
@@ -232,14 +259,14 @@ document.addEventListener("DOMContentLoaded", () => {
         delta.textContent=`Δ ${pct>0?"+":""}${fmt(pct,4)}%`; header.append(delta);
       }
       block.append(header);
-      const maximum=Math.max(a??0,b??0);
-      for(const [letter,value,status] of [["A",a,statusA],["B",b,statusB]]) {
+      const maximum=Math.max(baseline??0,a??0,b??0);
+      for(const [letter,value,status] of [["设备基准",baseline,null],["A",a,statusA],["B",b,statusB]]) {
         const line=document.createElement("div"), letterNode=document.createElement("span"), track=document.createElement("span");
         const bar=document.createElement("i"), text=document.createElement("span");
-        line.className="compare-param-line"+(letter==="B"?" second":"");
-        letterNode.textContent=letter; track.className="compare-param-track"; track.setAttribute("aria-hidden","true");
+        line.className="compare-param-line"+(!status?" baseline":letter==="B"?" second":"");
+        letterNode.textContent=tr(letter); track.className="compare-param-track"; track.setAttribute("aria-hidden","true");
         bar.style.width=(value!==null && maximum>0 ? 100*value/maximum : 0)+"%";
-        track.append(bar); text.textContent=fmt(value,6)+" · "+tr(statusLabels[status]);
+        track.append(bar); text.textContent=status ? fmt(value,6)+" · "+tr(statusLabels[status]) : String(value ?? "—");
         line.append(letterNode,track,text); block.append(line);
       }
       container.append(block);
@@ -277,10 +304,13 @@ document.addEventListener("DOMContentLoaded", () => {
     input("plots").hidden = loaded.length !== 2;
     const pwm = loaded.length === 2 && loaded.every(r=>r.chart.pwm?.length === r.chart.time_s.length);
     input("pwm-title").hidden = input("pwm-wrap").hidden = !pwm;
-    ui(input("wave-status"), loading ? "正在读取两份波形…" : loadError || (loaded.length !== 2 ? "请选择同一设备的两份波形记录。" : ""));
+    const sharedWave = ids["wave-a"] && ids["wave-a"] === ids["wave-b"];
+    ui(input("wave-status"), sharedWave ? "两次辨识使用同一份波形。下方可对比参数并导出结果。" :
+      loading ? "正在读取两份波形…" : loadError || (loaded.length !== 2 ? "请选择同一设备的两份波形记录。" : ""));
     const pair = selectedRuns();
     const mismatch = loaded.length === 2 && pair.every(Boolean) && pair.some((run,i)=>!runUsesWave(run,loaded[i]));
-    ui(input("run-status"), !pair.every(Boolean) ? "请选择同一设备的两次辨识结果。" :
+    ui(input("run-status"), pannComparison() && runs.length < 2 ? "此设备需要两次七参数 PANN 结果。请使用含实际门极 PWM 的 CSV 完成辨识。" :
+      !pair.every(Boolean) ? "请选择同一设备的两次辨识结果。" :
       mismatch ? "所选辨识结果与上方波形的来源或映射不同，请分别解读。" : "");
     drawParameters(); renderDiagnosis(); updateButtons();
     ui(input("action-status"), actionMessage);
@@ -353,10 +383,32 @@ document.addEventListener("DOMContentLoaded", () => {
     ids[name]=next;
     populate(type,type==="wave"?waves:runs);
     if (type==="wave") {
-      alignDefaultRuns(); populate("run",runs); resetAssessment(); void loadPair();
+      if (pannComparison()) {
+        for (const s of [side,side==="a"?"b":"a"]) {
+          const wave=waves.find(row=>row.id===ids["wave-"+s]);
+          const otherSide=s==="a"?"b":"a";
+          if (!runUsesWave(runs.find(row=>row.id===ids["run-"+s]),wave)) {
+            const candidates=runs.filter(run=>runUsesWave(run,wave));
+            ids["run-"+s]=(candidates.find(run=>run.id!==ids["run-"+otherSide]) || candidates[0])?.id || "";
+          }
+        }
+      } else alignDefaultRuns();
+      populate("run",runs); resetAssessment(); void loadPair();
     } else {
+      if (pannComparison()) {
+        runsPickedByUser=true; alignPannWaves(); resetAssessment(); void loadPair(); return;
+      }
       runsPickedByUser=true; invalidateActions(); input("conclusion").value=""; render();
     }
+  });
+  input("method").addEventListener("change", () => {
+    ids["run-a"] = ids["run-b"] = "";
+    catalogKey = null; runsPickedByUser = false;
+    if (pannComparison()) autoSelectWaves = true;
+    resetAssessment(); syncRecords();
+  });
+  document.addEventListener("buck-baseline-change", () => {
+    if (active()) { invalidateActions(); render(); }
   });
   input("healthy-reference").addEventListener("change",()=>{ invalidateActions(); diagnosis=null; render(); });
   input("conclusion").addEventListener("change",()=>{ invalidateActions(); render(); });

@@ -54,6 +54,21 @@ class DeviceCatalog(StrictModel):
     jobs: dict[str, DeviceName] = Field(default_factory=dict)
 
 
+class BaselineParameters(StrictModel):
+    L_uH: float = Field(gt=0, allow_inf_nan=False)
+    rL_ohm: float = Field(ge=0, allow_inf_nan=False)
+    Cw_pF: float = Field(ge=0, allow_inf_nan=False)
+    C_uF: float = Field(gt=0, allow_inf_nan=False)
+    rC_ohm: float = Field(ge=0, allow_inf_nan=False)
+    ESL_nH: float = Field(ge=0, allow_inf_nan=False)
+    Ron_ohm: float = Field(ge=0, allow_inf_nan=False)
+
+
+class BaselineUpdate(StrictModel):
+    revision: int = Field(ge=0)
+    parameters: BaselineParameters
+
+
 class SavedConversation(StrictModel):
     id: UUID
     updated: int = Field(ge=0, le=9007199254740991)
@@ -83,6 +98,7 @@ class ArchiveStore:
             with self._initialization_lock:
                 if not self._initialized:
                     db.execute("PRAGMA journal_mode=WAL")
+                    db.execute("CREATE TABLE IF NOT EXISTS device_baselines (owner TEXT, device TEXT, revision INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(owner,device))")
                     db.execute("CREATE TABLE IF NOT EXISTS conversations (owner TEXT, id TEXT, deleted INTEGER NOT NULL DEFAULT 0, payload TEXT, PRIMARY KEY(owner,id))")
                     db.execute("CREATE TABLE IF NOT EXISTS files (owner TEXT, id TEXT, epoch INTEGER, sha TEXT, filename TEXT, raw BLOB, PRIMARY KEY(owner,id,sha))")
                     db.execute("CREATE TABLE IF NOT EXISTS archive_versions (owner TEXT, id TEXT, revision TEXT, updated INTEGER, PRIMARY KEY(owner,id))")
@@ -231,6 +247,27 @@ def owner(x_archive_key: str = Header(...)):
 @router.get("")
 def index(account=Depends(owner), x_archive_protocol: str = Header(default='')):
     return {"conversations":store.index(account, versions=x_archive_protocol == '2')}
+
+
+@router.get("/device-baseline")
+def get_device_baseline(response: Response, device: DeviceName = "", account=Depends(owner)):
+    response.headers["Cache-Control"] = "private, no-store"
+    with store.connect() as db:
+        row = db.execute("SELECT revision,payload FROM device_baselines WHERE owner=? AND device=?", (account, device)).fetchone()
+    return {"revision": row["revision"], "parameters": json.loads(row["payload"])} if row else {"revision": 0, "parameters": None}
+
+
+@router.post("/device-baseline")
+def save_device_baseline(body: BaselineUpdate, device: DeviceName = "", account=Depends(owner)):
+    values = body.parameters.model_dump()
+    with store.connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT revision FROM device_baselines WHERE owner=? AND device=?", (account, device)).fetchone()
+        if body.revision != (row["revision"] if row else 0):
+            raise HTTPException(409, "The device baseline changed. Reload it before saving.")
+        revision = body.revision + 1
+        db.execute("INSERT OR REPLACE INTO device_baselines VALUES (?,?,?,?)", (account, device, revision, json.dumps(values)))
+    return {"revision": revision, "parameters": values}
 
 
 @router.get("/conversations/{identifier}")

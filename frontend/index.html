@@ -14,6 +14,7 @@
 <script src="./config.js" defer></script><script src="./i18n.js?v=fault-diagnosis-1" defer></script><script src="./vendor/markdown-it-15.0.3.min.js" defer></script><script src="./markdown.js" defer></script><script src="./attachments.js" defer></script><script src="./circuit.js" defer></script><script src="./experiments.js" defer></script><script src="./analyses.js" defer></script><script src="./chat-images.js" defer></script><script src="./history.js" defer></script><script src="./sync.js" defer></script><script src="./csv-library.js" defer></script><script src="./configuration-fields.js" defer></script><script src="./identification-plan.js" defer></script><script src="./report-files.js" defer></script><script src="./agent-harness.js" defer></script><script src="./fault-diagnosis.js" defer></script><script src="./app.js?v=fault-diagnosis-1" defer></script>
   <script src="./comparison-actions.js" defer></script>
   <script src="./comparison-view.js" defer></script>
+  <script src="./device-baseline.js" defer></script>
 </head>
 <body>
 <input type="hidden" id="controller-image-name" value="">
@@ -184,6 +185,16 @@
     <aside class="main-panel" id="analysis-panel" aria-label="波形与辨识结果" hidden>
       <div class="pane-controls page-heading"><span class="eyebrow">WAVEFORM INTELLIGENCE</span><div class="comparison-heading"><h2 id="analysis-heading">波形与辨识结果</h2><label class="comparison-mode-box"><span aria-hidden="true">⌄</span><select id="comparison-mode" aria-label="右栏视图" title="右栏视图"><option value="single">波形与辨识结果</option><option value="compare">波形与辨识结果对比</option></select></label></div><button type="button" id="toggle-right-pane" class="section-toggle" aria-controls="analysis-panel" aria-expanded="true" aria-label="收起右栏" title="收起右栏">›</button><p id="analysis-description">查看测量波形、模型预测与验证误差。</p><span class="pane-rail-label">波形与结果</span></div>
       <div id="comparison-panel" hidden>
+        <section class="card comparison-card" aria-labelledby="device-baseline-title">
+          <h2 id="device-baseline-title">设备基准参数</h2>
+          <p class="field-note"><span>填写当前设备已确认的七个参数。</span> <strong id="baseline-device"></strong></p>
+          <form id="baseline-form">
+            <fieldset id="baseline-fields" class="baseline-fields" aria-labelledby="device-baseline-title" disabled></fieldset>
+            <button type="submit" id="baseline-save" class="button secondary small" disabled>保存基准参数</button>
+            <button type="button" id="baseline-reload" class="button subtle small" hidden>重新读取基准</button>
+            <p id="baseline-status" class="field-note" role="status"></p>
+          </form>
+        </section>
         <section class="card comparison-card" aria-labelledby="comparison-wave-title">
           <h2 id="comparison-wave-title">波形对比</h2>
           <div class="compare-selects">
@@ -199,7 +210,16 @@
           </div>
         </section>
         <section class="card comparison-card" aria-labelledby="comparison-run-title">
-          <h2 id="comparison-run-title">参数辨识结果对比</h2>
+          <div class="compare-method-heading">
+            <h2 id="comparison-run-title">参数辨识结果对比</h2>
+            <select id="compare-method" aria-label="辨识方法">
+              <option value="">全部方法</option>
+              <option value="circuit_fit">开关电路波形拟合</option>
+              <option value="pann">PANN · 七参数</option>
+              <option value="weighted_integral">抗噪加权积分</option>
+              <option value="integral">积分辨识</option>
+            </select>
+          </div>
           <div class="compare-selects">
             <label><span><i class="compare-swatch"></i> <span>参考结果 A</span></span><select id="compare-run-a"></select></label>
             <label><span><i class="compare-swatch second"></i> <span>待测结果 B</span></span><select id="compare-run-b"></select></label>

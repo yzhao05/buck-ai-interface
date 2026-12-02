@@ -52,6 +52,32 @@ const sample = (name, filename) => ({
     const second = await fit();
     assert.notEqual(first, second);
     await page.locator('#comparison-mode').selectOption('compare');
+    // Even a mapped gate cannot turn a weighted-integral result into a PANN fit.
+    await page.locator('#compare-method').selectOption('pann');
+    for (const name of ['wave-a','wave-b','run-a','run-b']) {
+      assert.equal(await page.locator('#compare-'+name+' option').count(),1);
+      assert.equal(await page.locator('#compare-'+name).inputValue(),'');
+    }
+    await page.locator('#compare-method').selectOption('weighted_integral');
+    const baseline = page.locator('#baseline-fields');
+    const confirmed = {L_uH:'82.123456789', rL_ohm:'0.31', Cw_pF:'39', C_uF:'470', rC_ohm:'0.18', ESL_nH:'18', Ron_ohm:'0'};
+    await baseline.locator('input:enabled').first().waitFor();
+    for (const [name,value] of Object.entries(confirmed)) await baseline.locator('[name="'+name+'"]').fill(value);
+    const saved = page.waitForResponse(r => r.url().includes('/api/archive/device-baseline') && r.request().method()==='POST');
+    await page.locator('#baseline-save').click();
+    assert.equal((await saved).status(),200);
+    // Simulate another tab updating the same private device baseline.
+    confirmed.C_uF='471';
+    await page.evaluate(async value=>{
+      const url='/device-baseline?device=Bench%20A', previous=await archiveRequest(url);
+      await archiveRequest(url,{method:'POST',body:{revision:previous.revision,parameters:{...previous.parameters,C_uF:value}}});
+    },Number(confirmed.C_uF));
+    await baseline.locator('[name="C_uF"]').fill('999');
+    await page.locator('#baseline-save').click();
+    await page.locator('#baseline-reload:visible').waitFor();
+    assert.equal(await page.evaluate(()=>BuckDeviceBaseline.value('C_F')),null);
+    await page.locator('#baseline-reload').click();
+    await page.waitForFunction(()=>BuckDeviceBaseline.value('C_F')===471);
     await page.waitForFunction(() => BuckDevices.listWaves().length === 2 && BuckDevices.listRuns().length === 2);
     const ids = await page.evaluate(() => Object.fromEntries(BuckDevices.listWaves().map(wave => [wave.filename, wave.id])));
     assert(ids['baseline.csv'] && ids['test.csv']);
@@ -72,7 +98,8 @@ const sample = (name, filename) => ({
     await page.locator('#compare-conclusion').selectOption('unresolved');
     const parameter = page.locator('#compare-parameters [data-parameter="L_H"]');
     assert((await parameter.innerText()).includes('µH'));
-    assert.equal(await parameter.locator('.compare-param-line').count(), 2);
+    assert.equal(await parameter.locator('.compare-param-line').count(), 3);
+    assert((await parameter.locator('.compare-param-line').first().innerText()).includes(confirmed.L_uH));
     const reportReady = page.waitForResponse(r => r.url().endsWith('/api/reports/comparison/pdf') && r.request().method() === 'POST');
     await page.locator('#compare-export').click();
     const report = await reportReady;
@@ -87,6 +114,7 @@ const sample = (name, filename) => ({
     assert.deepEqual(comparison.runs.map(run => run.id), [first,second]);
     assert.deepEqual(comparison.waves.map(wave => wave.filename), ['baseline.csv','test.csv']);
     assert.equal(comparison.workspace.name,'Bench A');
+    assert.equal(comparison.parameters.find(row=>row.key==='L_H').baseline,Number(confirmed.L_uH));
     assert.equal(comparison.assessment.manual,'unresolved');
     assert.deepEqual(comparison.assessment.diagnosis.candidates,['mosfet_short']);
 
@@ -104,6 +132,7 @@ const sample = (name, filename) => ({
     await page.getByText('Reviewed the two selected device records.',{exact:true}).first().waitFor();
     assert.deepEqual(agent.device_comparison.runs.map(run => run.id),[first,second]);
     assert.equal(agent.device_comparison.workspace.name,'Bench A');
+    assert.equal(agent.device_comparison.parameters.find(row=>row.key==='L_H').baseline,Number(confirmed.L_uH));
     for (const key of ['manual','reference_healthy','diagnosis']) {
       assert.deepEqual(agent.device_comparison.assessment[key],comparison.assessment[key]);
     }
@@ -115,6 +144,8 @@ const sample = (name, filename) => ({
     await page.locator('#language-toggle').click();
     const priorConversation = await page.evaluate(() => activeConversation.id);
     await device('Bench B');
+    await baseline.locator('input:enabled').first().waitFor();
+    assert.deepEqual(await baseline.locator('input').evaluateAll(inputs => inputs.map(i=>i.value)), Array(7).fill(''));
     assert.deepEqual(await page.evaluate(() => [BuckDevices.listWaves().length, BuckDevices.listRuns().length]), [0, 0]);
     await upload(sample('healthy_C', 'bench-b-only.csv'));
     assert.deepEqual(await page.evaluate(() => BuckDevices.listWaves().map(w => w.filename)), ['bench-b-only.csv']);
@@ -135,6 +166,8 @@ const sample = (name, filename) => ({
     await ready();
     assert.deepEqual(await page.evaluate(() => BuckDevices.listWaves().map(w => w.filename).sort()), ['baseline.csv','test.csv']);
     assert.equal(await page.locator('#compare-wave-a').inputValue(),'');
+    await baseline.locator('input:enabled').first().waitFor();
+    for (const [name,value] of Object.entries(confirmed)) assert.equal(await baseline.locator('[name="'+name+'"]').inputValue(),value);
     assert.equal(await page.locator('#compare-wave-b').inputValue(),'');
     assert.equal(await page.evaluate(()=>state.dataset),null);
     page.off('request',trackRead);
@@ -145,6 +178,10 @@ const sample = (name, filename) => ({
     await page.reload();
     await ready();
     assert.equal(await page.evaluate(() => BuckDevices.current().name), 'Bench A');
+    await page.evaluate(()=>showWaveform());
+    await page.locator('#comparison-mode').selectOption('compare');
+    await baseline.locator('input:enabled').first().waitFor();
+    assert.equal(await baseline.locator('[name="L_uH"]').inputValue(),confirmed.L_uH);
     assert.deepEqual(await page.evaluate(() => BuckDevices.listRuns().map(run => run.id).sort()), [first,second].sort());
     await page.locator('#new-chat').click();
     await page.waitForFunction(prev => activeConversation?.id !== prev, priorConversation);

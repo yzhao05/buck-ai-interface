@@ -38,7 +38,7 @@ window.BuckComparisonActions = (() => {
       current_rmse_A:row.metrics?.current_rmse_A, voltage_rmse_V:row.metrics?.voltage_rmse_V} : null);
     const {manual, manual_label, reference_healthy, diagnosis}=snapshot.assessment;
     return {workspace:snapshot.workspace, waves, runs, parameters:snapshot.parameters.map(
-      ({key,label,unit,a,b,statusA,statusB}) => ({key,label,unit,a,b,statusA,statusB})),
+      ({key,label,unit,baseline,a,b,statusA,statusB}) => ({key,label,unit,baseline,a,b,statusA,statusB})),
       assessment:{manual,manual_label,reference_healthy,diagnosis,
         candidate_labels:(diagnosis?.candidates || []).map(code => tr(BuckFault.candidates[code] || code))}};
   }
