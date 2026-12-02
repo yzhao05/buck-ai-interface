@@ -6,8 +6,14 @@
   <title>Buck Lab · AI 实验工作台</title>
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./device-workspaces.css">
+  <script src="./parameter-status.js" defer></script>
+  <script src="./device-workspaces.js" defer></script>
   <link rel="stylesheet" href="./workspace.css?v=fault-diagnosis-1">
+  <link rel="stylesheet" href="./comparison-view.css">
 <script src="./config.js" defer></script><script src="./i18n.js?v=fault-diagnosis-1" defer></script><script src="./vendor/markdown-it-15.0.3.min.js" defer></script><script src="./markdown.js" defer></script><script src="./attachments.js" defer></script><script src="./circuit.js" defer></script><script src="./experiments.js" defer></script><script src="./analyses.js" defer></script><script src="./chat-images.js" defer></script><script src="./history.js" defer></script><script src="./sync.js" defer></script><script src="./csv-library.js" defer></script><script src="./configuration-fields.js" defer></script><script src="./identification-plan.js" defer></script><script src="./report-files.js" defer></script><script src="./agent-harness.js" defer></script><script src="./fault-diagnosis.js" defer></script><script src="./app.js?v=fault-diagnosis-1" defer></script>
+  <script src="./comparison-actions.js" defer></script>
+  <script src="./comparison-view.js" defer></script>
 </head>
 <body>
 <input type="hidden" id="controller-image-name" value="">
@@ -25,6 +31,15 @@
       <section class="side-section">
         <div class="section-heading"><h3><span class="step">01</span>导入波形</h3><button type="button" class="section-toggle" id="toggle-import" aria-controls="import-content" aria-expanded="true" aria-label="收起导入波形" title="收起导入波形">−</button></div>
         <div id="import-content">
+        <div id="device-workspace-picker" class="device-workspace-picker">
+          <label for="device-workspace-input">设备工作区</label>
+          <div class="device-workspace-field">
+            <input id="device-workspace-input" type="text" role="combobox" aria-controls="device-workspace-list" aria-expanded="false" autocomplete="off" maxlength="100" placeholder="默认工作区">
+            <button type="button" id="device-workspace-toggle" aria-label="选择已有设备工作区" aria-controls="device-workspace-list" aria-expanded="false">▾</button>
+          </div>
+          <div id="device-workspace-list" class="device-workspace-list" role="listbox" aria-label="已有设备工作区" hidden></div>
+          <input type="hidden" id="device-workspace-value" value="">
+        </div>
         <label class="dropzone" id="dropzone" for="csv-file"><span class="upload-icon" aria-hidden="true">↥</span><strong>拖入 PLECS CSV</strong><span>或点击选择文件 · 最大 32 MiB</span><input type="file" id="csv-file" accept=".csv,text/csv"></label>
         <p id="csv-import-status" role="status" hidden></p>
         <div class="csv-library">
@@ -107,7 +122,7 @@
       </div>
       <section class="side-section history-section">
         <div class="section-heading"><h2>历史会话</h2><button type="button" class="section-toggle" id="toggle-history" aria-controls="history-content" aria-expanded="true" aria-label="收起历史会话" title="收起历史会话">−</button></div>
-        <div id="history-content"><button type="button" id="new-chat" class="button secondary full">＋ 新建会话</button><button type="button" id="delete-chat" class="button ghost full">删除当前会话</button><button type="button" id="sync-now" class="button ghost full">立即同步</button><button type="button" id="sync-verify" class="button ghost full">校验备份完整性</button><p id="sync-status" class="field-note" role="status">等待同步</p><details id="experiment-history"><summary><span id="experiment-count">已保存实验</span> (<span id="experiment-count-number">0</span>)</summary><p id="experiment-empty" class="field-note">完成辨识后自动保存，可让助手对比本会话的多次实验。</p><p class="field-note" id="experiment-ai-note">提问时会向已配置的 AI 发送本会话实验摘要，不包含原始 CSV、完整波形或逐轮训练记录。</p><ol id="experiment-runs" class="field-note"></ol><p class="field-note">实验结果摘要随会话保存和同步；切换方法或 PWM 不会覆盖已有记录。</p></details><details id="analysis-history"><summary><span>会话检索</span> (<span id="analysis-count">0</span>)</summary><p class="field-note">提问时检索本会话完整记录，将相关原文提供给 AI；支持查找、总结与比较，不依赖实验记录数量。长文按片段读取并标明出处。</p><button type="button" id="compare-analyses" class="button secondary full" disabled>填写检索问题</button></details><nav id="history-list" aria-label="历史会话"></nav></div>
+        <div id="history-content"><button type="button" id="new-chat" class="button secondary full">＋ 新建会话</button><button type="button" id="delete-chat" class="button ghost full">删除当前会话</button><button type="button" id="sync-now" class="button ghost full">立即同步</button><button type="button" id="sync-verify" class="button ghost full">校验备份完整性</button><p id="sync-status" class="field-note" role="status">等待同步</p><details id="experiment-history"><summary><span id="experiment-count">已保存实验</span> (<span id="experiment-count-number">0</span>)</summary><p id="experiment-empty" class="field-note">此处列出当前设备在本会话中完成的辨识。</p><p class="field-note" id="experiment-ai-note">提问时会向已配置的 AI 发送本会话中当前设备的实验摘要，不包含原始 CSV、完整波形或逐轮训练记录。</p><ol id="experiment-runs" class="field-note"></ol><p class="field-note">实验结果摘要随会话保存和同步；切换方法或 PWM 不会覆盖已有记录。</p></details><details id="analysis-history"><summary><span>会话检索</span> (<span id="analysis-count">0</span>)</summary><p class="field-note">提问时检索本会话完整记录，将相关原文提供给 AI；支持查找、总结与比较，不依赖实验记录数量。长文按片段读取并标明出处。</p><button type="button" id="compare-analyses" class="button secondary full" disabled>填写检索问题</button></details><nav id="history-list" aria-label="历史会话"></nav></div>
         <p id="history-status" class="field-note" role="status" hidden></p>
         <p id="csv-storage-status" class="field-note" role="status" hidden></p>
       </section>
@@ -166,7 +181,46 @@
       </form>
     </main>
     <aside class="main-panel" id="analysis-panel" aria-label="波形与辨识结果" hidden>
-      <div class="pane-controls page-heading"><span class="eyebrow">WAVEFORM INTELLIGENCE</span><h2>波形与辨识结果</h2><button type="button" id="toggle-right-pane" class="section-toggle" aria-controls="analysis-panel" aria-expanded="true" aria-label="收起右栏" title="收起右栏">›</button><p>查看测量波形、模型预测与验证误差。</p><span class="pane-rail-label">波形与结果</span></div>
+      <div class="pane-controls page-heading"><span class="eyebrow">WAVEFORM INTELLIGENCE</span><div class="comparison-heading"><h2 id="analysis-heading">波形与辨识结果</h2><label class="comparison-mode-box"><span aria-hidden="true">⌄</span><select id="comparison-mode" aria-label="右栏视图" title="右栏视图"><option value="single">波形与辨识结果</option><option value="compare">波形与辨识结果对比</option></select></label></div><button type="button" id="toggle-right-pane" class="section-toggle" aria-controls="analysis-panel" aria-expanded="true" aria-label="收起右栏" title="收起右栏">›</button><p id="analysis-description">查看测量波形、模型预测与验证误差。</p><span class="pane-rail-label">波形与结果</span></div>
+      <div id="comparison-panel" hidden>
+        <section class="card comparison-card" aria-labelledby="comparison-wave-title">
+          <h2 id="comparison-wave-title">波形对比</h2>
+          <div class="compare-selects">
+            <label><span><i class="compare-swatch"></i> <span>参考波形 A</span></span><select id="compare-wave-a"></select></label>
+            <label><span><i class="compare-swatch second"></i> <span>待测波形 B</span></span><select id="compare-wave-b"></select></label>
+          </div>
+          <p class="field-note" id="compare-wave-status" role="status"></p>
+          <div id="compare-plots" hidden>
+            <div class="chart-title"><span>电感电流</span><small>A</small></div><div class="plot-wrap"><svg id="compare-current" role="img" aria-label="两次电感电流对比"></svg></div>
+            <div class="chart-title"><span>输出电压</span><small>V</small></div><div class="plot-wrap"><svg id="compare-voltage" role="img" aria-label="两次输出电压对比"></svg></div>
+            <div class="chart-title" id="compare-pwm-title" hidden><span>实际门极 PWM</span><small>0 / 1</small></div><div class="plot-wrap" id="compare-pwm-wrap" hidden><svg id="compare-pwm" role="img" aria-label="两次门极波形对比"></svg></div>
+            <div class="chart-caption"><span>使用各记录原始时间轴</span><span>时间 / ms</span></div>
+          </div>
+        </section>
+        <section class="card comparison-card" aria-labelledby="comparison-run-title">
+          <h2 id="comparison-run-title">参数辨识结果对比</h2>
+          <div class="compare-selects">
+            <label><span><i class="compare-swatch"></i> <span>参考结果 A</span></span><select id="compare-run-a"></select></label>
+            <label><span><i class="compare-swatch second"></i> <span>待测结果 B</span></span><select id="compare-run-b"></select></label>
+          </div>
+          <p class="field-note" id="compare-run-status"></p>
+          <div id="compare-parameters"></div>
+          <p class="field-note" id="compare-scale-note" hidden>每个参数分别缩放。两次均有估计值时，Δ 为 B 相对 A 的变化。</p>
+        </section>
+        <section class="card comparison-card" aria-labelledby="comparison-conclusion-title">
+          <h2 id="comparison-conclusion-title">对比结论</h2>
+          <label class="compare-confirm"><input type="checkbox" id="compare-healthy-reference"><span>已确认 A 是相同初态、同工况的健康波形</span></label>
+          <button type="button" class="button secondary small" id="compare-diagnose" disabled>检测波形差异原因</button>
+          <p class="field-note" id="compare-diagnosis" role="status"></p>
+          <label><span>人工判定</span><select id="compare-conclusion"></select></label>
+          <div class="result-actions">
+            <button type="button" class="button subtle small" id="compare-explain" disabled>让 Agent 解释对比结果</button>
+            <button type="button" class="button subtle small" id="compare-export" disabled>导出对比报告</button>
+          </div>
+          <p id="compare-action-status" class="field-note" role="status"></p>
+          <div class="compare-downloads" id="compare-downloads" hidden><a id="compare-pdf" download>下载 PDF</a><a id="compare-json" download>下载 JSON</a></div>
+        </section>
+      </div>
       <div class="metrics-grid" aria-label="波形统计">
         <article class="metric"><span>平均输出电压</span><strong id="stat-voltage">—<small>V</small></strong><span class="metric-symbol">V</span></article>
         <article class="metric"><span>电感电流 RMS</span><strong id="stat-current">—<small>A</small></strong><span class="metric-symbol">I</span></article>
@@ -211,7 +265,7 @@
         <div id="fault-result" hidden aria-live="polite"></div>
       </details>
       <section class="card results-card" id="results-card" hidden>
-        <div class="card-heading"><div class="result-title"><div class="result-title-row"><h2>参数辨识</h2><button type="button" id="toggle-result-library" class="section-toggle" aria-label="查看本会话辨识记录" title="查看本会话辨识记录" aria-expanded="false" aria-controls="result-library-menu">⌄</button></div><p>物理模型计算 · 同记录后段验证</p><p id="selected-result-name" hidden></p></div><span id="result-badge" class="badge">等待计算</span></div>
+        <div class="card-heading"><div class="result-title"><div class="result-title-row"><h2>参数辨识</h2><button type="button" id="toggle-result-library" class="section-toggle" aria-label="查看此设备在本会话中的辨识记录" title="查看此设备在本会话中的辨识记录" aria-expanded="false" aria-controls="result-library-menu">⌄</button></div><p>物理模型计算 · 同记录后段验证</p><p id="selected-result-name" hidden></p></div><span id="result-badge" class="badge">等待计算</span></div>
         <input id="selected-result" type="hidden" value="">
         <div id="result-library-menu" class="result-library-menu" hidden><p id="result-library-status"></p><div id="result-library-list"></div></div>
         <p id="result-archive-note" class="result-archive-note" hidden></p>

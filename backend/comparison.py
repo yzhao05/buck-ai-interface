@@ -1,0 +1,115 @@
+"""Bounded evidence shared by the device comparison report and read-only Agent."""
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+class Evidence(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+
+Text = Annotated[str, Field(max_length=512)]
+Identifier = Annotated[str, Field(min_length=1, max_length=1024)]
+Number = Annotated[float, Field(ge=-1e30, le=1e30)]
+Status = Literal["estimated", "weak", "fixed", "ignored", "unobservable", "unavailable", "unknown"]
+
+
+class Workspace(Evidence):
+    id: Text
+    name: Text
+
+
+class Source(Evidence):
+    id: Identifier
+    filename: Text
+    sha256: Annotated[str, Field(pattern="^(?:[a-fA-F0-9]{64})?$")] = ""
+    # Ordered column names and units; the same CSV may be mapped differently.
+    signals: list[Text | None] = Field(default_factory=list, max_length=7)
+
+    def matches_source(self, other):
+        if not self.sha256 or self.sha256 != other.sha256 or self.signals != other.signals:
+            return False
+        return len(self.signals) == 7 and all(self.signals[i] for i in (0,1,2,4,5,6))
+
+
+class DisplayBand(Evidence):
+    start_s: Number
+    end_s: Number
+    current_min_A: Number
+    current_max_A: Number
+    voltage_min_V: Number
+    voltage_max_V: Number
+
+
+class Wave(Source):
+    rows: int | None = Field(default=None, ge=0)
+    start_s: Number | None = None
+    end_s: Number | None = None
+    current_rms_A: Number | None = None
+    current_min_A: Number | None = None
+    current_max_A: Number | None = None
+    voltage_mean_V: Number | None = None
+    voltage_min_V: Number | None = None
+    voltage_max_V: Number | None = None
+    mean_duty: Number | None = None
+    display_envelope: list[DisplayBand] = Field(default_factory=list, max_length=8)
+
+
+class Run(Source):
+    method: Text = ""
+    mode: Text = ""
+    current_rmse_A: Number | None = None
+    voltage_rmse_V: Number | None = None
+
+
+class Parameter(Evidence):
+    key: Text
+    label: Text
+    unit: Text
+    a: Number | None
+    b: Number | None
+    statusA: Status
+    statusB: Status
+
+
+class Detection(Evidence):
+    status: Literal["normal","abnormal","inconclusive"]
+    reason: Text
+    interpretation: Text
+    event_time_s: Number | None = None
+    candidates: list[Text] = Field(default_factory=list, max_length=32)
+    evidence: dict[Annotated[str, Field(max_length=64)], Number] = Field(default_factory=dict,max_length=20)
+
+
+class Assessment(Evidence):
+    reference_healthy: bool = False
+    manual: Text | None = None
+    manual_label: Text | None = None
+    diagnosis: Detection | None = None
+    candidate_labels: list[Text] = Field(default_factory=list, max_length=32)
+
+
+class DeviceComparison(Evidence):
+    workspace: Workspace
+    waves: list[Wave | None] = Field(max_length=2)
+    runs: list[Run | None] = Field(max_length=2)
+    parameters: list[Parameter] = Field(default_factory=list,max_length=12)
+    assessment: Assessment
+
+    @model_validator(mode="after")
+    def valid_pairs(self):
+        wave_pair = len(self.waves) == 2 and all(self.waves)
+        run_pair = len(self.runs) == 2 and all(self.runs)
+        if not (wave_pair or run_pair):
+            raise ValueError("Select two waveforms or two identification results.")
+        if wave_pair and self.waves[0].id == self.waves[1].id or run_pair and self.runs[0].id == self.runs[1].id:
+            raise ValueError("A comparison requires two distinct records.")
+        if self.assessment.diagnosis and not (wave_pair and self.assessment.reference_healthy):
+            raise ValueError("A fault diagnosis requires the selected pair and a declared healthy reference.")
+        if self.parameters and not run_pair:
+            raise ValueError("Parameter comparisons require both identification results.")
+        return self
+
+    def sources_match(self):
+        return (len(self.waves) == len(self.runs) == 2 and
+                all(w and r and w.matches_source(r) for w,r in zip(self.waves,self.runs)))

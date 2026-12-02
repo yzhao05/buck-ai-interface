@@ -97,6 +97,30 @@ def test_private_sync_merge_persistence_and_tombstones(client):
     assert client.get("/api/archive").json()["conversations"]==[{"id":r["id"],"deleted":True}]
 
 
+def test_devices_keep_immutable_measurement_membership_and_respect_csv_generation(client):
+    from uuid import uuid4
+    r = record()
+    url = "/api/archive/conversations/" + r["id"]
+    dataset = {"filename": "wave.csv", "sha256": "f"*64, "created": 1, "epoch": 0,
+               "mapping": {"time":"t","current":"il","voltage":"vo"}}
+    jobs = [str(uuid4()),str(uuid4())]
+    for device, job in zip(["Bench A","Bench B"], jobs):
+        wave = {**dataset, "id":str(uuid4()),"device":device}
+        written = client.post(url,json={**r,"device_catalog":{"names":[device],"waves":[wave],"jobs":{job:device}}})
+        assert written.status_code == 200, written.text
+    # A legacy client updating a conversation cannot discard newer device associations.
+    recovered = client.post(url,json={**r,"meta_updated":300}).json()["record"]["device_catalog"]
+    assert recovered["names"]==["Bench A","Bench B"]
+    assert {w["device"] for w in recovered["waves"]}=={"Bench A","Bench B"}
+    assert recovered["jobs"]==dict(zip(jobs,["Bench A","Bench B"]))
+    stale_wave = {**wave, "device":"Bench A"}
+    stale = {"names":["Bench A"],"waves":[stale_wave],"jobs":{jobs[1]:"Bench A"}}
+    after_stale = client.post(url,json={**r,"device_catalog":stale}).json()["record"]["device_catalog"]
+    assert after_stale == recovered
+    reset = client.post(url,json={**r,"meta_updated":400,"file_epoch":3}).json()["record"]["device_catalog"]
+    assert reset["waves"]==[] and reset["jobs"]==recovered["jobs"]
+
+
 def test_file_integrity_clear_generation_and_missing_replica(client):
     r=record();url="/api/archive/conversations/"+r["id"]
     client.post(url,json=r)

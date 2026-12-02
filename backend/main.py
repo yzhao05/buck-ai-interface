@@ -12,13 +12,14 @@ import time
 import uuid
 import zlib
 from functools import partial
+from contextlib import asynccontextmanager
 from collections import OrderedDict, defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Literal
 
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, File, Header, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -52,8 +53,9 @@ from .identification import identify
 from .fault_diagnosis import FaultDiagnosisRequest, diagnose as diagnose_fault
 from .pann_adapter import available as pann_available
 from .parameter_comparison import with_ground_truth
-from .schemas import AnalysisRequest, ChatRequest, FitRequest
+from .schemas import AnalysisRequest, ChatRequest, FitRequest, Mapping
 from .report import ReportRequest, build_pdf
+from .comparison_report import ComparisonReport, build_comparison_pdf
 
 from . import manual_import
 from .csv_upload import read_csv_upload
@@ -78,13 +80,15 @@ rate = defaultdict(deque)
 pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="buck-fit")
 diagnostic_slot = threading.Lock()
 dataset_parse_slot = threading.Lock()
+comparison_parse_queue = asyncio.Lock()
 TTL = 3600
 
 
 @app.middleware("http")
 async def size_limit(request: Request, call_next):
     length = request.headers.get("content-length")
-    if length and (not length.isdigit() or int(length) > MAX_BYTES + 1024 * 1024):
+    file_count = 2 if request.url.path == "/api/comparisons/diagnose" else 1
+    if length and (not length.isdigit() or int(length) > file_count * MAX_BYTES + 1024 * 1024):
         return JSONResponse(status_code=413, content={"detail": "请求体超过服务端大小限制。"})
     # Reject missing/incorrect credentials before parsing an upload body.
     bridge_worker = request.url.path in {'/api/bridge/claim', '/api/bridge/heartbeat'} or request.url.path.startswith('/api/bridge/complete/')
@@ -286,6 +290,64 @@ def demo(owner: str = Depends(session)):
     return add_dataset((ROOT / "examples" / "plecs_buck_case16a.csv").read_bytes(), "PLECS · Case16A.csv", owner)
 
 
+@app.post("/api/reports/comparison/pdf")
+def export_comparison_pdf(body: ComparisonReport, owner: str = Depends(session)):
+    throttle(owner, "report", 6)
+    return Response(build_comparison_pdf(body), media_type="application/pdf",
+                    headers={"Content-Disposition": 'attachment; filename="buck-comparison.pdf"'})
+
+
+async def comparison_wave(file: UploadFile, mapping_json: str):
+    if not (file.filename or "").lower().endswith(".csv"):
+        raise HTTPException(422, "请上传 .csv 文件。")
+    mapping = Mapping.model_validate_json(mapping_json)
+    raw = await read_csv_upload(file)
+    return await run_in_threadpool(read_csv, raw, Path(file.filename).name), mapping
+
+
+@asynccontextmanager
+async def comparison_parse():
+    # One page can request A and B concurrently. Queue these previews while
+    # sharing the existing CSV parser's peak-memory guard with other uploads.
+    async with comparison_parse_queue:
+        if not dataset_parse_slot.acquire(blocking=False):
+            raise HTTPException(503, "已有 CSV 正在解析，请稍后重试。")
+        try:
+            yield
+        finally:
+            dataset_parse_slot.release()
+
+
+@app.post("/api/comparisons/waveform")
+async def comparison_preview(file: UploadFile, mapping: str = Form(max_length=12000), owner: str = Depends(session)):
+    """Compute the archived file's summary without replacing the current experiment's CSV."""
+    throttle(owner, "comparison-preview", 30)
+    try:
+        async with comparison_parse():
+            data, selected = await comparison_wave(file, mapping)
+            return await run_in_threadpool(analyze, data, selected)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    finally:
+        await file.close()
+
+
+@app.post("/api/comparisons/diagnose")
+async def compare_uploaded_waves(file_a: UploadFile, file_b: UploadFile, mapping_a: str = Form(max_length=12000),
+                                 mapping_b: str = Form(max_length=12000), owner: str = Depends(session)):
+    throttle(owner, "fault-diagnosis", 12)
+    try:
+        async with comparison_parse():
+            baseline, ref_mapping = await comparison_wave(file_a, mapping_a)
+            subject, mapping = await comparison_wave(file_b, mapping_b)
+            return await run_in_threadpool(diagnose_fault, subject, mapping, baseline, ref_mapping)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    finally:
+        await file_a.close()
+        await file_b.close()
+
+
 @app.delete("/api/datasets/{identifier}")
 def delete_dataset(identifier: str, owner: str = Depends(session)):
     get_dataset(identifier, owner)
@@ -401,7 +463,8 @@ def active_job(owner: str = Depends(session)):
     with lock:
         for identifier, job in jobs.items():
             if job["owner"] == owner and job["status"] in ("queued", "running"):
-                return {"job": {"job_id": identifier, "status": job["status"]}}
+                return {"job": {"job_id": identifier, "status": job["status"],
+                                "device_workspace": job.get("config", {}).get("device_workspace", "")}}
     return {"job": None}
 
 
@@ -421,9 +484,12 @@ def completed_experiments(owner: str = Depends(session)):
     """Backfill completed jobs that predate durable browser run snapshots."""
     with lock:
         runs = []
+        device_jobs = {}
         for identifier, job in jobs.items():
             if job["owner"] != owner or job["status"] != "complete":
                 continue
+            if device := job.get("config", {}).get("device_workspace"):
+                device_jobs[identifier] = device
             dataset = job.get("dataset_snapshot")
             if not dataset:
                 cached = datasets.get(job["dataset_id"])
@@ -437,7 +503,7 @@ def completed_experiments(owner: str = Depends(session)):
             pann.pop("epoch_history", None)
             runs.append({"id": identifier, "created": int(job["created"]*1000),
                          "updated": 0, "dataset": dataset, "result": result, "ground_truth": None})
-        return {"experiments": runs}
+        return {"experiments": runs, "device_jobs": device_jobs}
 
 
 def local_plecs_access(request):
@@ -703,7 +769,8 @@ async def run_chat(body, *, owner, host, origin):
                 if not body.dataset_id or not body.mapping:
                     return {"error": "请先上传并确认 CSV 列映射。"}
                 throttle(owner, "fit", 6)
-                return start_fit(FitRequest(dataset_id=body.dataset_id, mapping=body.mapping, options=body.options), owner)
+                return start_fit(FitRequest(dataset_id=body.dataset_id, mapping=body.mapping, options=body.options,
+                                            device_workspace=body.device_workspace), owner)
         except (KeyError, TypeError, IndexError) as exc:
             if name == 'run_diagnostic_controls':
                 return {'status':'unavailable','error':'历史诊断字段不完整，未完成对照。请重新辨识后再分析。'}

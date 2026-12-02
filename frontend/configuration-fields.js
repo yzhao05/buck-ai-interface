@@ -146,9 +146,11 @@ async function configurationCatalog({includeRemote=false}={}){
   const records=[...conversationCache.values()].filter(r=>!savedValue(conversationPrefix+'deleted:'+r.id));
   for(const record of records){
     const files=await BuckAttachments.list(conversationPrefix+record.id).catch(()=>[]);
-    for(const file of [...files,record.attachment?.dataset].filter(Boolean)){
+    for(const file of [...files,record.attachment?.deviceSource ? null : record.attachment?.dataset].filter(Boolean)){
+      if(!BuckDevices.ownsFile(record,file.sha256))continue;
       if(!/^[a-f0-9]{64}$/.test(file.sha256)||typeof file.filename!=='string'||(file.epoch??record.file_epoch??0)!==(record.file_epoch||0))continue;
-      add({id:'csv:'+file.sha256,kind:'csv',name:file.filename,entry:{conversationId:record.id,epoch:record.file_epoch||0,prefix:conversationPrefix,sha256:file.sha256,filename:file.filename}});
+      const filename=BuckDevices.fileLabel(record,file);
+      add({id:'csv:'+file.sha256,kind:'csv',name:filename,entry:{conversationId:record.id,epoch:record.file_epoch||0,prefix:conversationPrefix,sha256:file.sha256,filename}});
     }
     let library=[];try{library=JSON.parse(record.fields?.['controller-image-library']||'[]');}catch{}
     const images=[...(Array.isArray(library)?library:[]),{name:record.fields?.['controller-image-name']||'circuit.png',data_url:record.fields?.['controller-image']},
@@ -158,7 +160,7 @@ async function configurationCatalog({includeRemote=false}={}){
       add({id:'circuit:'+hash,kind:'circuit',name:image.name,image,conversationId:record.id});
     }
   }
-  for(const run of readConversation(activeConversation.id)?.experiments||[])add({id:run.id,kind:'result',name:experimentReportName(run)});
+  for(const run of resultLibraryRuns())add({id:run.id,kind:'result',name:experimentReportName(run)});
   return entries;
 }
 function publicConfigurationCatalog(catalog){return [...catalog.values()].map(({id,kind,name})=>({id,kind,name}));}
@@ -278,15 +280,21 @@ async function stageConfigurationExtras(action,context,signal){
 async function applyConfigurationExtras(action,staged){
   const assets=action.assets||{},analysis=action.analysis||{},labels=[];
   if(staged.dataset){
-    state.dataset=staged.dataset;state.csvFile=staged.file;fillMappings(staged.dataset);
+    state.deviceWaveSource=null;
+    state.dataset=staged.dataset;BuckDevices.rememberWave(null);state.csvFile=staged.file;fillMappings(staged.dataset);
     $('file-info').hidden=false;$('file-name').textContent=staged.dataset.filename;ui($('file-rows'),`${staged.dataset.rows} 行 · CSV 已读取`);
     ui($('chat-context'),`已关联：${staged.dataset.filename}`);labels.push('CSV = '+staged.dataset.filename);
     await archiveCurrentCsv(staged.file);
   }
   if(staged.mapping){
+    if(state.deviceWaveSource && BuckDevices.mapKey(staged.mapping)!==BuckDevices.mapKey(state.deviceWaveSource.mapping)){
+      state.deviceWaveSource=null;
+      await archiveCurrentCsv(state.csvFile);
+    }
     const preserveResult=!staged.dataset&&state.result&&Object.entries(staged.mapping).every(([key,value])=>state.mapping?.[key]===value);
     for(const [key,id] of Object.entries(mappingFields))$(id).value=staged.mapping[key]??'';
     state.mapping=staged.mapping;state.summary=staged.summary;state.chart=staged.summary.chart;state.zoom=null;
+    BuckDevices.rememberWave();
     if(!preserveResult)invalidateResult();displaySummary();showWaveform();
     if(preserveResult)displayResult({preserveZoom:true});else drawCharts();labels.push(tr('列映射已应用'));
   }

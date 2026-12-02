@@ -36,10 +36,21 @@ entry('csv-library', '已有实验示例与历史 CSV', 'load-demo empty-demo to
       '加载已有实验示例（空波形区的加载实验示例也是同一入口）加载项目示例数据，不生成一次新的实测实验。旁边下拉箭头展开/收起历史 CSV 列表，点击聊天区不会自动收起；列表内按Esc可收起。点击文件后收起列表并加载到当前会话；这不等于切换到文件原来的会话。加载失败时先检查备份状态或重新上传原文件。', 'frontend/csv-library.js')
 entry('csv-clear', '清除当前数据 ×', 'clear-data file-info',
       '清除 数据 删除CSV clear current data',
-      '文件名旁 × 清除当前后端数据集和当前会话保存的 CSV 附件，重置当前实验显示；不是删除整个历史会话。正在处理任务时不可操作。需要再次计算时重新加载/上传 CSV。')
+      '文件名旁的 × 清除当前后端数据集并重置实验显示。会话使用过具名设备工作区时，已归档的各设备 CSV 仍可从历史列表重新加载。始终只用默认工作区的会话同时清除本会话的 CSV 附件。已有辨识摘要仍保留。任务运行期间请等待任务结束。')
 entry('mapping', '信号与单位映射及应用并检查数据', 'mapping-details map-time map-current map-voltage map-pwm time-unit current-unit voltage-unit apply-mapping',
       '列映射 时间列 电流列 电压列 PWM列 单位 mapping time current voltage units apply',
       '时间、电感电流、输出电压下拉框指定 CSV 的对应列；PWM 可不选，选中时必须是实际 0/1 开关状态而不是占空比。时间单位 s/ms/us/ns，电流 A/mA，电压 V/mV，应匹配文件原始数值。修改映射后需点击“应用并检查数据”，才重新校验、换算和显示统计；未应用时映射不可用于辨识。此按钮不启动辨识。')
+entry('device-workspace', '导入波形下方的设备工作区',
+      'device-workspace-input device-workspace-toggle device-workspace-list',
+      '哪台设备 工作区 新建设备 切换设备 设备名 workspace device selector',
+      '在「导入波形」下方输入设备名称并按 Enter 即可选用这个工作区，也可点击旁边的箭头选择已有设备。'
+      '之后上传的 CSV 和完成的参数辨识归入所选设备，供同一私有档案中的设备对比使用。旧记录归入默认工作区。', 'frontend/device-workspaces.js')
+entry('device-comparison', '波形与辨识结果对比：选择参考与待测记录',
+      'comparison-mode compare-wave-a compare-wave-b compare-run-a compare-run-b compare-healthy-reference compare-diagnose compare-conclusion compare-explain compare-export',
+      '两次结果对比 设备 波形叠加 参数趋势 健康 感性容性衰退 器件短路 开路 人工判定 解释 导出 comparison waveform overlay results',
+      '点击右栏标题旁的下箭头，选择「波形与辨识结果对比」。在当前设备的记录里选参考 A 和待测 B，查看测量波形叠加、两次辨识的参数值与状态。'
+      '确认波形 A 为相同初态和工况的健康参考后，可用两份记录的实际门极、电流和电压检测变化，并查看候选原因。'
+      '人工判定、波形检测和参数变化分别展示。让 Agent 解释或导出对比报告时会使用界面上所选的 A、B 记录。', 'frontend/comparison-view.js')
 entry('fault-diagnosis', '波形下方的器件故障检测与健康参考对照',
       'fault-panel fault-choose fault-file fault-map fault-time fault-current fault-voltage fault-pwm fault-time_unit fault-current_unit fault-voltage_unit fault-run',
       'MOSFET 开路 短路 电感 电容 二极管 负载突变 故障定位 原因 异常起点 健康波形 fault detection short open healthy reference measured gate',
@@ -153,7 +164,7 @@ entry('waveform', '波形观测：全段 / 末10周期 / 框选缩放', 'view-fu
       '全段清除缩放；末10周期按当前波形终点和使用的开关频率显示末段。拖动框选放大、双击还原，悬停显示读数。青色为测量、橙色虚线为预测，横轴ms，电流A、电压V。显示波形会抽样，辨识使用完整所选数据；缩放不修改训练区间或重新计算。')
 entry('result-library', '参数辨识结果卡片与历史结果下拉', 'results-card toggle-result-library result-library-menu result-library-list result-archive-note',
       '历史结果 下拉 已保存结果 snapshot result library',
-      '标题旁下拉箭头展开/收起本会话辨识记录，点击其他区域保持展开；列表内按Esc可收起。点击记录后收起列表并切换右侧查看的结果及其真值对照，不启动新计算，不把该结果配置自动覆盖到左侧。若后端完整结果过期，仍可显示持久摘要；缺少完整波形/诊断时应说明。', 'frontend/experiments.js')
+      '标题旁下拉箭头展开/收起当前设备在本会话中的辨识记录，点击其他区域保持展开；列表内按Esc可收起。点击记录后收起列表并切换右侧查看的结果及其真值对照，不启动新计算，不把该结果配置自动覆盖到左侧。若后端完整结果过期，仍可显示持久摘要；缺少完整波形/诊断时应说明。', 'frontend/experiments.js')
 entry('result-parameters', '预测电感、电容与负载电阻', 'result-l result-c result-r r-label result-badge result-notes',
       '预测电感 预测电容 负载 结果 标签 L C R parameters result badge',
       'L显示μH，C显示μF，R显示Ω。LC模式R是已知固定输入，不是预测；LCR才估计R。结果标签是应用规则判断，不是参数准确性的证明。需要真值对照、拟合/稳定性细项分别判断，不能仅凭绿色标签下结论。')

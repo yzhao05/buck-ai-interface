@@ -1,0 +1,83 @@
+/* Real browser, fresh private session. Run against a local Buck server. */
+const assert = require("node:assert/strict");
+const {resolve} = require("node:path");
+const {chromium} = require(require.resolve("playwright-core",{paths:[__dirname,resolve(__dirname,"../.tmp/browser")]}));
+
+function sample(name,offset) {
+  const rows=Array.from({length:641},(_,i)=>[i*1e-7,2+offset+Math.sin(i/10),12+.1*Math.cos(i/20),Number(i%100<40)]);
+  return {name,mimeType:"text/csv",buffer:Buffer.from(["time,iL,vo,pwm",...rows.map(row=>row.join(","))].join("\n"))};
+}
+
+(async()=>{
+  const launch=process.env.CHROME_PATH?{executablePath:process.env.CHROME_PATH}:{channel:"chrome"};
+  const browser=await chromium.launch({...launch,headless:true});
+  try {
+    const page=await browser.newPage();
+    const errors=[];
+    page.on("pageerror",error=>errors.push(error.message));
+    const ready=()=>page.locator("#device-workspace-input:not(:disabled)").waitFor();
+    async function choose(name,existing=false) {
+      await ready();
+      if(existing) {
+        await page.locator("#device-workspace-toggle").click();
+        await page.locator("#device-workspace-list").getByRole("option",{name,exact:true}).click();
+      } else {
+        await page.locator("#device-workspace-input").fill(name);
+        await page.locator("#device-workspace-input").press("Enter");
+      }
+      await page.waitForFunction(name=>BuckDevices.current().id===name,name);
+      await ready();
+    }
+    async function upload(name,k) {
+      await page.locator("#csv-file").setInputFiles(sample(name,k));
+      await page.waitForFunction(name=>BuckDevices.listWaves().some(w=>w.filename===name),name);
+      await ready();
+    }
+    async function names(){return page.evaluate(()=>BuckDevices.listWaves().map(w=>w.filename).sort());}
+    await page.goto(process.env.TEST_BASE_URL || "http://127.0.0.1:8000");
+    await ready();
+    await choose("A"); await upload("a-first.csv",0); await upload("a-second.csv",.2);
+    assert.deepEqual(await names(),["a-first.csv","a-second.csv"]);
+    await page.evaluate(()=>saveIdentificationPlan({version:2,parser:"deepseek",status:"paused",methods:["weighted_integral","pann"],done:[],changes:{},filename:"a-second.csv"}));
+    await choose("B"); assert.deepEqual(await names(),[]);
+    assert.equal(await page.evaluate(()=>currentIdentificationPlan()),null);
+    await upload("b.csv",.2);
+    await page.evaluate(()=>restoreAttachment({...activeConversation.attachment,device:"A",dataset:{...state.dataset,filename:"wrong-device.csv"}}));
+    assert.equal(await page.locator("#file-name").textContent(),"b.csv");
+    assert.deepEqual(await page.evaluate(async()=>[...(await configurationCatalog()).values()].filter(e=>e.kind==="csv").map(e=>e.name)),["b.csv"]);
+    assert.deepEqual(await page.evaluate(async()=>(await historicalCsvEntries()).entries.map(f=>f.filename)),["b.csv"]);
+    await choose("A",true);
+    assert.equal(await page.locator("#file-name").textContent(),"a-second.csv");
+    assert.deepEqual(await names(),["a-first.csv","a-second.csv"]);
+    assert.equal(await page.evaluate(()=>currentIdentificationPlan()?.filename),"a-second.csv");
+    assert.deepEqual(await page.evaluate(async()=>(await historicalCsvEntries()).entries.map(f=>f.filename).sort()),["a-first.csv","a-second.csv"]);
+    const owner=await page.evaluate(()=>activeConversation.id);
+    await page.locator("#new-chat").click();
+    await page.waitForFunction(id=>activeConversation.id!==id,owner);
+    await choose("A",true);
+    assert.deepEqual(await names(),["a-first.csv","a-second.csv"]);
+    assert.deepEqual(await page.evaluate(async()=>({
+      owner:state.deviceWaveSource?.conversationId,
+      files:(await BuckAttachments.list(csvScope())).length,
+      waveCount:activeConversation.device_catalog?.waves.length,
+      captured:state.dataset?.filename
+    })),{owner,files:0,waveCount:0,captured:"a-second.csv"});
+    await page.reload();await ready();
+    await page.waitForFunction(()=>state.dataset?.filename==="a-second.csv" && !historyLocked());
+    assert.equal(await page.evaluate(()=>BuckDevices.current().id),"A");
+    await choose("B",true);
+    await page.locator("#clear-data").click();await ready();
+    await choose("A",true);
+    assert.deepEqual(await names(),["a-first.csv","a-second.csv"]);
+    assert.equal(await page.locator("#file-name").textContent(),"a-second.csv");
+    assert.deepEqual(errors,[]);
+    // A file whose signal mapping failed still belongs to the importing device.
+    await page.route("**/api/analyze", route=>route.fulfill({status:422,json:{detail:"No matching signal"}}));
+    await page.locator("#csv-file").setInputFiles(sample("unmapped-A.csv",5));
+    await page.waitForFunction(()=>state.dataset?.filename==="unmapped-A.csv" && !historyLocked());
+    assert.equal(await page.evaluate(()=>state.mapping),null);
+    await choose("");
+    assert.equal(await page.evaluate(async()=>(await historicalCsvEntries()).entries.some(f=>f.filename==="unmapped-A.csv")),false);
+    console.log("PASS: device switching, private cross-chat history, no cross-chat CSV copies, clear isolation and reload.");
+  } finally {await browser.close();}
+})().catch(error=>{console.error(error);process.exitCode=1;});

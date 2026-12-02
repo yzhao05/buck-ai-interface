@@ -30,12 +30,22 @@ function validStoredIdentificationPlan(plan){
     && plan.changes && typeof plan.changes==='object' && !Array.isArray(plan.changes)
     && (plan.filename===null || typeof plan.filename==='string');
 }
-function identificationPlanKey(){return activeConversation ? `buck-plan:${base}:${conversationPrefix}:${activeConversation.id}` : null;}
+function identificationPlanKey(){
+  if (!activeConversation) return null;
+  const device=BuckDevices.current().id;
+  return `buck-plan:${base}:${conversationPrefix}:${activeConversation.id}`+(device?":"+encodeURIComponent(device):"");
+}
+function hostedDevicePlans(){
+  const saved=$("identification-plan-state").value;
+  if (!saved) return new Map();
+  const parsed=JSON.parse(saved);
+  return new Map(parsed?.devicePlans || [["",parsed]]);
+}
 function currentIdentificationPlan(){
   const key=identificationPlanKey();if(!key)return null;
   if(!identificationPlans.has(key)){
     let plan=null;
-    try{plan=JSON.parse((serverArchiveOnly() && $("identification-plan-state").value) || sessionStorage.getItem(key));}catch{}
+    try{plan=serverArchiveOnly() ? hostedDevicePlans().get(BuckDevices.current().id) : JSON.parse(sessionStorage.getItem(key));}catch{}
     if(!validStoredIdentificationPlan(plan))plan=null;
     if(plan && !["complete","cancelled"].includes(plan.status)){
       if(!currentPlanParser(plan)){
@@ -51,7 +61,9 @@ function saveIdentificationPlan(plan){
   // Persist before starting a job, so refreshing cannot silently start it twice.
   if (serverArchiveOnly()){
     identificationPlans.set(key,plan);
-    $("identification-plan-state").value=JSON.stringify(plan);
+    const device=BuckDevices.current().id, plans=hostedDevicePlans();
+    plans.set(device,plan);
+    $("identification-plan-state").value=JSON.stringify(plans.size===1 && !device ? plan : {devicePlans:[...plans]});
     persistConversation();
     return;
   }

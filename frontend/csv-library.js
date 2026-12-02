@@ -21,7 +21,7 @@ async function historicalCsvEntries() {
         for (const file of await BuckAttachments.list(prefix+record.id)) if ((file.epoch || 0)===epoch) add(file);
       } catch { incomplete = true; }
       const attached = record.attachment;
-      if (attached && (attached.csvEpoch || 0)===epoch) add(attached.dataset);
+      if (attached && !attached.deviceSource && (attached.csvEpoch || 0)===epoch) add(attached.dataset);
       if (archiveEnabled && state.connected) {
         try {
           const remote = await archiveRequest(`/conversations/${record.id}`, {timeout:5000});
@@ -30,8 +30,8 @@ async function historicalCsvEntries() {
           if ((remote.record.file_epoch || 0)===epoch) for (const file of remote.files) add(file);
         } catch(error) { if (error.status!==404) incomplete = true; }
       }
-      return [...files.values()].map(file=>({conversationId:record.id, epoch, prefix,
-        sha256:file.sha256, filename:file.filename, updated:record.updated}));
+      return [...files.values()].filter(file=>BuckDevices.ownsFile(record,file.sha256)).map(file=>({conversationId:record.id, epoch, prefix,
+        sha256:file.sha256, filename:BuckDevices.fileLabel(record,file), updated:record.updated}));
     }));
     if(prefix!==conversationPrefix)throw new Error("会话、数据或设置已变化，本次操作未应用。请按当前界面重新发送指令。");
     return {entries:groups.flat(), incomplete};

@@ -1,0 +1,10 @@
+.device-workspace-picker { position:relative; margin:0 0 12px; }
+.device-workspace-picker>label { display:block; margin-bottom:5px; color:var(--muted); font-size:13px; }
+.device-workspace-field { display:flex; align-items:stretch; background:var(--surface,white); border:1px solid var(--line); border-radius:8px; overflow:hidden; }
+.device-workspace-field:focus-within { outline:2px solid var(--teal,#158572); outline-offset:1px; }
+.device-workspace-field input { width:0; min-width:0; flex:1; border:0; border-radius:0; outline:none; background:transparent; }
+.device-workspace-field button { border:0; background:transparent; color:var(--muted); padding:0 12px; cursor:pointer; }
+.device-workspace-field button:focus-visible { outline-offset:-3px; }
+.device-workspace-list { position:absolute; z-index:6; inset:auto 0; margin-top:3px; max-height:14rem; overflow-y:auto; background:var(--surface,white); border:1px solid var(--line); border-radius:8px; box-shadow:0 4px 12px #22383e18; padding:4px; }
+.device-workspace-list button { text-align:left; display:block; width:100%; overflow-wrap:anywhere; border:0; background:transparent; padding:7px 9px; color:var(--ink); cursor:pointer; }
+.device-workspace-list button:hover,.device-workspace-list button[aria-selected="true"] { background:var(--bg,#f1f6f5); }

@@ -20,7 +20,7 @@ const BuckFault = (() => {
   };
   let scope = "", subject = "", reference = null, outcome = null, message = "", working = false;
   const field = key => document.getElementById("fault-" + key);
-  function currentScope() { return JSON.stringify([base, sessionId, activeConversation?.id]); }
+  function currentScope() { return JSON.stringify([base, sessionId, activeConversation?.id, document.getElementById("device-workspace-value").value]); }
   function currentSubject() { return JSON.stringify([state.dataset?.sha256, state.mapping]); }
   function referenceMapping() {
     return Object.fromEntries([...names, ...units].map(key => [key, field(key).value]));
@@ -162,5 +162,6 @@ const BuckFault = (() => {
     field("run").onclick = diagnose;
     document.addEventListener("buck-language-change", render);
   }
-  return {bind, refresh};
+  return {bind, refresh, candidates: Object.freeze(candidates),
+    interpretations: Object.freeze(interpretations), reasons: Object.freeze(reasons)};
 })();

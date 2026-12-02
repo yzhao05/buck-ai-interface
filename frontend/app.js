@@ -286,6 +286,8 @@ function prepareControllerDefaults() {
   }
 }
 function controls() {
+  window.BuckComparisonView?.updateButtons();
+  BuckDevices.refresh();
   BuckFault.refresh();
   const full = $("fit-mode").value === "FULL_STAGE";
   ui($("pwm-source").querySelector('[value="controller"]'), full ? "模型闭环 · RC 补偿与 PWM" : "三列 CSV · 已知控制器重建");
@@ -549,7 +551,8 @@ function invalidateResult() {
   ui($("result-notes"), "拟合完成后显示估计参数和留出误差。没有独立真值时，不报告参数真实误差。");
   $("validation").hidden = true; $("diagnostics").hidden = true;
   $("ask-error").disabled = true; $("download-report").disabled = true;
-  if (state.summary) { state.chart = state.summary.chart; drawCharts(); }
+  state.chart = state.summary?.chart ?? null;
+  drawCharts();
 }
 function fillMappings(dataset) {
   for (const [name, id] of [["time","map-time"],["current","map-current"],["voltage","map-voltage"],["pwm","map-pwm"]]) {
@@ -560,7 +563,7 @@ function fillMappings(dataset) {
   }
   for (const id of ["time-unit","current-unit","voltage-unit"]) $(id).selectedIndex = 0;
 }
-async function importData(file = null, resolveFile = null) {
+async function importData(file = null, resolveFile = null, confirmedMapping = null, deviceSource = null) {
   if (historyLocked()) return;
   // An explicit import belongs to the latest clear generation already received
   // locally. A later clear during this request must still invalidate this file.
@@ -582,7 +585,8 @@ async function importData(file = null, resolveFile = null) {
       uploaded = await api("/api/datasets", {method:"POST", body:form, signal});
     } else uploaded = await api("/api/demo", {method:"POST", signal});
     activeConversation.file_epoch=uploadEpoch;
-    state.dataset = uploaded; state.mapping = null; state.summary = null; state.chart = null; state.zoom = null;
+    state.deviceWaveSource=deviceSource;
+    state.dataset = uploaded; BuckDevices.rememberWave(null); state.mapping = null; state.summary = null; state.chart = null; state.zoom = null;
     $("chart-container").hidden=true; $("chart-empty").hidden=false;
     for (const id of ["stat-voltage","stat-current","stat-duration"]) ui($(id),"—");
     ui($("stat-points"),"正在读取并检查数据…");
@@ -590,6 +594,10 @@ async function importData(file = null, resolveFile = null) {
     state.csvFile = null;
     ui(status,"CSV 已接收，正在准备波形…");
     invalidateResult(); fillMappings(uploaded);
+    if (confirmedMapping) {
+      for (const [field,id] of Object.entries({time:"map-time",current:"map-current",voltage:"map-voltage",pwm:"map-pwm",time_unit:"time-unit",current_unit:"current-unit",voltage_unit:"voltage-unit"}))
+        $(id).value=confirmedMapping[field] || "";
+    }
     $("controller-confirmed").value = "no";
     $("file-info").hidden = false; $("file-name").textContent = uploaded.filename;
     ui($("file-rows"), `${uploaded.rows.toLocaleString()} 行 · CSV 已读取`);
@@ -620,8 +628,14 @@ async function applyMapping(justUploaded = false, signal) {
   if (!justUploaded) await ensureDatasetAvailable();
   const selected = mappingFromForm();
   const summary = await api("/api/analyze", {method:"POST", body:{dataset_id:state.dataset.dataset_id, mapping:selected}, signal});
+  if (state.deviceWaveSource && BuckDevices.mapKey(selected)!==BuckDevices.mapKey(state.deviceWaveSource.mapping)) {
+    // An explicit remapping becomes a new measurement in this conversation.
+    state.deviceWaveSource=null;
+    await archiveCurrentCsv(state.csvFile,signal);
+  }
   const preserveResult = state.result && Object.entries(selected).every(([key,value])=>state.mapping?.[key] === value);
   state.mapping = selected; state.summary = summary; state.chart = summary.chart; state.zoom = null;
+  BuckDevices.rememberWave();
   prepareControllerDefaults(); controls();
   if (preserveResult) displayResult();
   else invalidateResult();
@@ -655,7 +669,9 @@ async function startFit({fromChat=false,waitForCompletion=false,onSubmitted=null
     await ensureDatasetAvailable();
     ui($("job-status"), "正在提交辨识任务…");
     submitted=true;
-    const response = await api("/api/identify", {method:"POST", body:{dataset_id:state.dataset.dataset_id,mapping:state.mapping,options:fitOptions}});
+    const response = await api("/api/identify", {method:"POST", body:{dataset_id:state.dataset.dataset_id,mapping:state.mapping,options:fitOptions,
+      ...(BuckDevices.current().id ? {device_workspace:BuckDevices.current().id} : {})}});
+    BuckDevices.jobStarted(response.job_id);
     if(onSubmitted)onSubmitted(response.job_id);
     if (response.resumed) notice("已找回正在运行的辨识任务，正在恢复进度。",true);
     state.busy = false;
@@ -681,6 +697,7 @@ async function resumeActiveJob() {
   try { response=await api("/api/jobs/active",{timeout:10000}); }
   catch (error) { if (error.status===404) return false; throw error; }
   if (activeConversation?.id!==conversationId || !response.job?.job_id) return false;
+  if (response.job.device_workspace!==undefined) BuckDevices.jobStarted(response.job.job_id,response.job.device_workspace);
   notice("已找回正在运行的辨识任务，正在恢复进度。",true);
   void watchJob(response.job.job_id);
   return true;
@@ -712,7 +729,7 @@ async function watchJob(id) {
       ui($("job-status"), response.status === "queued" ? "任务已排队…" : stages[response.stage] || `正在拟合与验证 · ${Math.round((Date.now()-started)/1000)} 秒`);
       if (response.status === "complete") {
         let matches=false;
-        try { matches=resultMatchesCurrent(response.result); } catch { /* The user may have edited fields before recovery. */ }
+        try { matches=BuckDevices.ownsRun(id) && resultMatchesCurrent(response.result); } catch { /* The user may have edited fields before recovery. */ }
         if (!matches) {
           refreshExperiments=true;
           notice("原辨识任务已完成，结果将恢复到实验历史；当前配置已更改，可重新开始辨识。");
@@ -973,14 +990,11 @@ function displayResult({preserveZoom=false}={}) {
   $("result-l").closest(".parameter-grid").hidden=full;
   $("truth-comparison").hidden=full && (r.options.inductance_h===0 || r.options.capacitance_f===0);
   if(full){
-    const weak=r.diagnostics?.weak_parameters||[];
     for(const [key,field,,label,unit,scale] of BuckCircuit.parts){
-      const input=r.options[field];
-      const unavailable=r.diagnostics?.unobservable_parameters?.includes(key);
-      const status=input===0?"忽略":input>0?"固定":unavailable?"不可辨识":weak.includes(key)?"弱可辨识":"估计";
+      const status=fullStageStatus(r,key,field);
       const cell=document.createElement("div"), name=document.createElement("span"), value=document.createElement("strong"), units=document.createElement("small");
       name.textContent=tr(label)+" · "+tr(status);
-      value.textContent=input===0||unavailable?"—":fmt(p[key]*scale,6);units.textContent=unit;
+      value.textContent=status==="忽略"||status==="不可辨识"?"—":fmt(p[key]*scale,6);units.textContent=unit;
       cell.append(name,value,units);list.append(cell);
     }
     const load=document.createElement("div"),name=document.createElement("span"),value=document.createElement("strong"),unit=document.createElement("small");
@@ -990,7 +1004,7 @@ function displayResult({preserveZoom=false}={}) {
   $("result-parasitics").hidden = r.options?.mode !== "LC_RL_RC";
   for(const [key,id,option,label] of [["rL_ohm","rl","inductor_resistance_ohm","电感绕组电阻 rL"],["rC_ohm","rc","capacitor_esr_ohm","电容 ESR rC"]]) {
     ui($("result-"+id),fmt(p[key],6));
-    ui($("result-"+id+"-label"),label+" · "+(r.options?.[option]>0 ? "固定" : r.options?.joint_zero_is_fixed && r.options[option]===0 ? "忽略" : "估计"));
+    ui($("result-"+id+"-label"),label+" · "+(seriesResistanceEstimated(r,key,option) ? "估计" : r.options[option]===0 ? "忽略" : "固定"));
   }
   ui($("r-label"), r.R_estimated ? "负载电阻 R · 估计" : "负载电阻 R · 固定");
   const quality=resultQuality(r);
@@ -1273,7 +1287,7 @@ async function applyIdentificationAction(action, context) {
   // Check the backend too: a submission from a previous page may still be running.
   const active=await api("/api/jobs/active",{timeout:10000});
   if (configurationFingerprint()!==context.fingerprint)return tr(stale);
-  if(active.job?.job_id){void watchJob(active.job.job_id);return tr("已有任务或同步正在进行，本次未修改配置或启动新实验。");}
+  if(active.job?.job_id){BuckDevices.jobStarted(active.job.job_id,active.job.device_workspace || "");void watchJob(active.job.job_id);return tr("已有任务或同步正在进行，本次未修改配置或启动新实验。");}
   if (state.busy || state.syncBusy || state.job)return tr("已有任务或同步正在进行，本次未修改配置或启动新实验。");
   if (changes.method==="pann" && $("fit-method").querySelector('[value="pann"]').disabled)return tr("后端未安装 PyTorch，未切换方法或启动实验。");
   const staged=await prepareConfigurationExtras(action,context);
@@ -1333,42 +1347,46 @@ async function applyIdentificationAction(action, context) {
   const started=await startFit({fromChat:true,executionSelection:action.execution_selection});
   return prefix+" "+(started?.job_id ? tr("辨识任务已提交，进度与结果将在右侧显示。") : tr("未能启动实验：")+tr(started?.error || "请检查当前任务和输入设置。"));
 }
-async function sendMessage(value, {analysisRequest=false}={}) {
+async function sendMessage(value, {analysisRequest=false,deviceComparison=null,signal}={}) {
+  signal?.throwIfAborted();
   const language=window.BuckI18n.language;
-  const images=chatImages();
-  const pdf = analysisRequest ? null : chatPdf();
+  const images=deviceComparison ? [] : chatImages();
+  const pdf = analysisRequest || deviceComparison ? null : chatPdf();
   const text = value.trim() || (pdf ? tr("请分析此 PDF 附件。") : images.length ? tr("请分析这些图片。") : ""); if (!text || historyLocked() || !activeConversation) return;
   if (!state.connected) { window.alert("Backend is not connected. Please connect to the backend and try again."); return; }
   const currentOnly=analysisRequest;
   const targetResultId=state.resultId;
   if(currentOnly && (!state.result || !targetResultId)){notice("当前显示结果已变化或不可用，请在右侧重新选择要分析的已保存结果后再试。");return;}
-  const corpus=currentOnly ? [] : conversationMessages(readConversation(activeConversation.id));
+  const corpus=currentOnly || deviceComparison ? [] : conversationMessages(readConversation(activeConversation.id));
   const analysisMeta=currentOnly ? analysisDescriptor() : null;
   // Read-only analysis belongs to the displayed completed run, not unsubmitted form edits.
-  const analyzeResult = Boolean(state.result);
+  const analyzeResult = !deviceComparison && Boolean(state.result);
   const analysisMapping = analyzeResult ? state.result.mapping : state.mapping;
   let fitOptions;
-  try { fitOptions = analyzeResult ? structuredClone(state.result.options) : options(); } catch { /* Invalid form drafts do not block chat. */ }
+  if (!deviceComparison) {
+    try { fitOptions = analyzeResult ? structuredClone(state.result.options) : options(); } catch { /* Invalid form drafts do not block chat. */ }
+  }
   state.chatBusy = true;
   let finishPending;
   try {
     controls();
     $("conversation-panel").classList.remove("is-empty");
-    $("chat-input").value = "";
+    if (!deviceComparison) $("chat-input").value = "";
     $("chat-messages").querySelector(".welcome").hidden = true; $("chat-messages").querySelector(".suggestions").hidden = true;
     const displayText=pdf ? text+"\n\n📎 "+pdf.name : text;
     const userArticle=message("user", displayText,"",images);
-    const previousHistory = currentOnly ? [] : readConversation(activeConversation.id).messages.filter(m=>m.mode!=="请求未完成")
+    const previousHistory = currentOnly || deviceComparison ? [] : readConversation(activeConversation.id).messages.filter(m=>m.mode!=="请求未完成")
       .slice(-10).map(m=>({role:m.role,content:m.content.slice(0,8000),...(m.images?.length?{images:m.images}:{})}));
     const requestMessage=rememberMessage("user", displayText, analysisMeta ? {analysis_request:analysisMeta} : null,"",images);
     if(pdf)$("chat-pdf").value="";
-    setChatImages([]);persistConversation();
+    if (!deviceComparison) setChatImages([]);
+    persistConversation();
     userArticle.dataset.messageId=requestMessage.id;
     finishPending = startPendingReply("正在读取实验上下文…");
     // Restore unanalysed input from UI state. A chat must not discard a displayed
     // result because its source cache expired; execution restores inputs in startFit.
     let datasetAvailable=Boolean(state.dataset);
-    if (state.mapping && !analyzeResult) {
+    if (!deviceComparison && state.mapping && !analyzeResult) {
       try { await ensureDatasetAvailable(); } catch (error) { datasetAvailable=false;notice(error.message); }
     }
     if(currentOnly && (!state.result || state.resultId!==targetResultId))throw new Error("当前显示结果已变化或不可用，请在右侧重新选择要分析的已保存结果后再试。");
@@ -1377,7 +1395,7 @@ async function sendMessage(value, {analysisRequest=false}={}) {
     // completed run; backend job/dataset caches can disappear after a restart.
     const savedResult=analyzeResult ? displayedExperiment() : null;
     let actionContext=null;
-    if (!currentOnly) {
+    if (!currentOnly && !deviceComparison) {
       try {
         const draftOptions=options({allowIncompleteParasitics:true}), epochInput=$("pann-epochs");
         // Integral mode does not use the hidden epoch field. An unfinished
@@ -1390,8 +1408,10 @@ async function sendMessage(value, {analysisRequest=false}={}) {
         actionContext={request_id:requestMessage.id,options:draftOptions,fingerprint:configurationFingerprint(),catalog,plecs:localPlecsConfig()};
       } catch { /* Invalid drafts remain a form validation error. */ }
     }
-    try { await syncPlecsConfig(); } catch (error) { notice(error.message); }
-    const response = await window.BuckHarness.request({message:text,...($("chat-mode").value==="gpt-6.1-terra"?{chat_model:"gpt-6.1-terra"}:{}),reasoning_mode:$("reasoning-mode").value,language,images,...(pdf ? {pdf} : {}),history:previousHistory,current_result_analysis:currentOnly,circuit_filename:$("controller-image-name").value,
+    if (!deviceComparison) { try { await syncPlecsConfig(); } catch (error) { notice(error.message); } }
+    const common={message:text,...($("chat-mode").value==="gpt-6.1-terra"?{chat_model:"gpt-6.1-terra"}:{}),reasoning_mode:$("reasoning-mode").value,language};
+    const response = await window.BuckHarness.request(deviceComparison ? {...common,device_comparison:deviceComparison} :
+      {...common,images,...(pdf ? {pdf} : {}),history:previousHistory,current_result_analysis:currentOnly,circuit_filename:$("controller-image-name").value,
       ui_context:actionContext ? {request_id:actionContext.request_id,options:actionContext.options,pwm_source_setting:$('pwm-source').value,
         plecs_ports:actionContext.plecs ? plecsPortContext(actionContext.plecs) : null,
         mapping:state.dataset?mappingFromForm():null,columns:state.dataset?.columns||[],catalog:publicConfigurationCatalog(actionContext.catalog),
@@ -1402,7 +1422,7 @@ async function sendMessage(value, {analysisRequest=false}={}) {
       dataset_id:!datasetAvailable || state.savedRun ? null : savedResult
         ? (savedResult.dataset.sha256 && savedResult.dataset.sha256===state.dataset?.sha256 ? state.dataset.dataset_id : null)
         : state.mapping ? state.dataset?.dataset_id : null,mapping:analysisMapping,
-      saved_result:savedResult || undefined,
+      saved_result:savedResult || undefined,...(BuckDevices.current().id ? {device_workspace:BuckDevices.current().id} : {}),
       options:fitOptions,result_id:fitOptions ? state.resultId : null,
       enable_diagnostic_controls:analyzeResult && state.result?.options?.mode!=="FULL_STAGE",
       diagnostic_reference:analyzeResult && selectedDiagnosticReference() && $("diagnostic-reference-confirm").checked ? {dataset_id:diagnosticReference.dataset_id,result_id:state.resultId,confirmed_same_experiment:true} : undefined,
@@ -1411,6 +1431,7 @@ async function sendMessage(value, {analysisRequest=false}={}) {
       // Displayed result and editable form are separate contexts. The Agent chooses tools.
       experiments:currentOnly ? [] : chatExperiments(),result_library:currentOnly ? [] : chatResultLibrary(),
       identification_enabled:!currentOnly && !savedResult && state.identificationOpen && Boolean(fitOptions)});
+    signal?.throwIfAborted();
     if (response.mode === "provider_error") {
       response.reply_elapsed_s = finishPending();
       const failureText = window.BuckHarness.replyText(response,response.provider_error);
@@ -1425,7 +1446,7 @@ async function sendMessage(value, {analysisRequest=false}={}) {
       }, "请求未完成");
       article.dataset.messageId=failedReply.id;
       window.alert(response.provider_error);
-      if (response.job_id) { invalidateResult(); void watchJob(response.job_id); }
+      if (response.job_id) { BuckDevices.jobStarted(response.job_id); invalidateResult(); void watchJob(response.job_id); }
       return;
     }
     if (response.ui_action) {
@@ -1448,8 +1469,9 @@ async function sendMessage(value, {analysisRequest=false}={}) {
       ...(response.ui_action ? {ui_action:response.ui_action,ui_action_status:response.ui_action_status} : {}),
       ...(analysisMeta && !response.job_id ? {analysis:{...analysisMeta,request_id:requestMessage.id}} : {})}, replyMode);
     article.dataset.messageId=savedReply.id;
-    if (response.job_id) { invalidateResult(); void watchJob(response.job_id); }
+    if (response.job_id) { BuckDevices.jobStarted(response.job_id); invalidateResult(); void watchJob(response.job_id); }
   } catch (error) {
+    if (signal?.aborted) return;
     const elapsed = finishPending?.();
     const note = window.BuckHarness.taskNotice(error);
     const text = note?.text || tr(error.message);
@@ -1763,8 +1785,13 @@ $("clear-data").onclick=async()=>{
   try {
     try { await api(`/api/datasets/${state.dataset.dataset_id}`,{method:"DELETE"}); }
     catch(error) { if(error.status!==404) throw error; }
-    await window.BuckAttachments.remove(csvScope());
-    activeConversation.file_epoch=Math.max(Date.now(),(activeConversation.file_epoch || 0)+1);
+    // Legacy, single-workspace conversations clear their file generation. A
+    // multi-device conversation shares one generation across workspaces.
+    // Detach the active view there so clearing A cannot erase B's archive.
+    if (!activeConversation.device_catalog?.names?.length) {
+      await window.BuckAttachments.remove(csvScope());
+      activeConversation.file_epoch=Math.max(Date.now(),(activeConversation.file_epoch || 0)+1);
+    }
     resetExperiment(); persistConversation();
   }catch(error){notice(error.message);}
   finally {state.busy=false;controls();}
@@ -1851,7 +1878,7 @@ $("settings-form").onsubmit=async event=>{
       localStorage.setItem(`buck-plecs:${base}`,JSON.stringify(plecsConfig));
       const reopened=await synchronizeArchive({preferRemote:true,currentFirst:true});
       if(!stillCurrent())return;
-      if(!reopened && !state.dataset && activeConversation?.attachment)await restoreAttachment(activeConversation.attachment);
+      if(!reopened && !state.dataset && activeConversation?.attachment)await restoreConversationExperiment(activeConversation);
       if(!stillCurrent())return;
       scheduleArchiveSync();
       $("settings-dialog").close();ui($("settings-status"), "");
@@ -1874,12 +1901,10 @@ window.addEventListener("pagehide",persistConversation);
 new ResizeObserver(()=>drawCharts()).observe($("current-chart"));
 $("conversation-panel").classList.add("is-empty");
 BuckFault.bind();
+BuckDevices.bind();
 controls();void (async()=>{await initializeHistory();if(await connect()){
   const reopened=await synchronizeArchive({preferRemote:true,currentFirst:true});
-  if(!reopened){
-    if(!state.dataset)await restoreAttachment(activeConversation?.attachment);
-    await recoverExperiments();
-  }
+  if(!reopened) await restoreConversationExperiment(activeConversation);
   scheduleArchiveSync();
 }})();
 

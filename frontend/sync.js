@@ -94,6 +94,7 @@ function wireExperiment(run) {
 function wireRecord(record, includeLegacy=true) {
   if (!record) return null;
   return {id:record.id,updated:record.updated,meta_updated:record.meta_updated || record.updated,
+    device_catalog:BuckDevices.mergeCatalog(record.file_epoch || 0,record.device_catalog),
     file_epoch:record.file_epoch || 0,draft:record.draft || "",fields:record.fields || {},attachment:record.attachment || null,
     experiments:mergeExperiments(record.experiments,includeLegacy ? storedExperiments(record.id) : []).map(wireExperiment),
     messages:record.messages.map(wireMessage)};
@@ -108,7 +109,8 @@ function saveMergedRecord(record) {
     const experiments=mergeExperiments(local.experiments,record.experiments);
     const file_epoch=Math.max(local.file_epoch || 0,record.file_epoch || 0);
     record={...((local.meta_updated || 0)>(record.meta_updated || 0) ? local : record),
-      messages,experiments,file_epoch,updated:Math.max(local.updated,record.updated,...messages.map(m=>m.created))};
+      messages,experiments,file_epoch,device_catalog:BuckDevices.mergeCatalog(file_epoch,local.device_catalog,record.device_catalog),
+      updated:Math.max(local.updated,record.updated,...messages.map(m=>m.created))};
     if (record.attachment && (record.attachment.csvEpoch || 0)!==file_epoch) record.attachment=null;
   }
   // Persist the complete merged record before clearing any old state. A quota
@@ -137,7 +139,7 @@ async function reconcileFiles(record, remoteFiles, {verify=false,receipt={},prog
   const remote=new Map(remoteFiles.map(file=>[file.sha256,file]));
   const wanted=new Set([...local.keys(),...remote.keys()]);
   const attached=record.attachment?.dataset?.sha256;
-  if (attached) wanted.add(attached);
+  if (attached && !record.attachment.deviceSource) wanted.add(attached);
   let missing=false;
   const verifiedFiles={};
   for (const sha of wanted) {

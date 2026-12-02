@@ -25,6 +25,7 @@ def setup(monkeypatch):
 
 def test_duplicate_submission_resumes_and_active_lookup_is_isolated(setup):
     client, body, submissions = setup
+    body["device_workspace"] = "Bench B"
     first = client.post("/api/identify", json=body)
     second = client.post("/api/identify", json=body)
     assert first.status_code == second.status_code == 202
@@ -33,6 +34,7 @@ def test_duplicate_submission_resumes_and_active_lookup_is_isolated(setup):
     assert len(submissions) == 1
     active = client.get("/api/jobs/active")
     assert active.json()["job"]["job_id"] == ident
+    assert active.json()["job"]["device_workspace"] == "Bench B"
     assert active.headers["cache-control"] == "no-store"
     other = {"X-Session-ID": str(uuid.uuid4())}
     assert client.get("/api/jobs/active", headers=other).json() == {"job": None}
@@ -42,6 +44,8 @@ def test_duplicate_submission_resumes_and_active_lookup_is_isolated(setup):
     main.jobs[ident]["status"] = "complete"
     assert client.get("/api/jobs/active").json() == {"job": None}
     assert client.get("/api/jobs/"+ident).headers["cache-control"] == "no-store"
+    main.jobs[ident]["result"] = {"diagnostics": {}}
+    assert client.get("/api/experiments").json()["device_jobs"] == {ident: "Bench B"}
 
 
 def test_changed_config_keeps_old_job_and_chat_can_recover_it(setup, monkeypatch):

@@ -4,6 +4,7 @@ import math
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator, create_model
 from copy import deepcopy
 from .vision import ChatImage
+from .comparison import DeviceComparison
 
 
 class StrictModel(BaseModel):
@@ -144,6 +145,7 @@ class FitOptionsDraft(FitOptions):
 
 
 class FitRequest(AnalysisRequest):
+    device_workspace: str = Field(default='', max_length=100)
     options: FitOptions = Field(default_factory=FitOptions)
 
 
@@ -434,6 +436,8 @@ class ChatPdf(StrictModel):
 
 
 class ChatRequest(StrictModel):
+    device_workspace: str = Field(default='', max_length=100)
+    device_comparison: DeviceComparison | None = None
     chat_model: Literal["deepseek", "gpt-6.1-terra"] = "deepseek"
     pdf: ChatPdf | None = None
     reasoning_mode: Literal["fast", "thinking"] = "thinking"
@@ -476,6 +480,11 @@ class ChatRequest(StrictModel):
 
     @model_validator(mode="after")
     def truth_matches_result(self):
+        if self.device_comparison and (self.identification_enabled or self.current_result_analysis or self.ui_context
+                or self.dataset_id or self.result_id or self.saved_result or self.history or self.conversation_messages
+                or self.experiments or self.result_library or self.images or self.pdf or self.mapping
+                or self.enable_diagnostic_controls or self.analysis_history):
+            raise ValueError("Device comparison analysis is bound to the selected snapshots.")
         if len({run.id for run in self.result_library}) != len(self.result_library):
             raise ValueError('Result library IDs must be unique.')
         if self.diagnostic_reference and (not self.enable_diagnostic_controls or self.diagnostic_reference.result_id != self.result_id):

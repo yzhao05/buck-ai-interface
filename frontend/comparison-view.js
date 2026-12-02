@@ -1,0 +1,371 @@
+/* Compare two records belonging to the selected device. */
+"use strict";
+document.addEventListener("DOMContentLoaded", () => {
+  const get = id => document.getElementById(id);
+  const fields = ["wave-a", "wave-b", "run-a", "run-b"];
+  const input = name => get("compare-" + name);
+  const mode = get("comparison-mode");
+  const active = () => mode.value === "compare";
+  const statusLabels = {estimated:"估计", fixed:"固定", ignored:"忽略", weak:"弱可辨识", unobservable:"不可辨识", unavailable:"无数据", unknown:"状态未知"};
+  const manualLabels = {healthy:"健康", inductance_loss:"电感性能衰退", capacitance_loss:"有效容量下降",
+    lc_loss:"电感与电容性能衰退", ...BuckFault.candidates, unresolved:"原因待定"};
+  const methodNames = {circuit_fit:"开关电路波形拟合", pann:"PANN", weighted_integral:"抗噪加权积分", integral:"积分辨识"};
+  let currentScope, catalogKey, loadVersion = 0, actionController = null;
+  let ids = {}, waves = [], runs = [], loaded = [], loading = false, loadError = "", actionMessage = "";
+  let diagnosis = null, reportLinks = null;
+  let runsPickedByUser = false;
+
+  function manualOptions() {
+    const select = input("conclusion"), saved = select.value;
+    select.replaceChildren(new Option(tr("未判定"), ""),
+      ...Object.entries(manualLabels).map(([key, value]) => new Option(tr(value), key)));
+    select.value = saved;
+  }
+
+  function invalidateActions() {
+    actionController?.abort();
+    actionController = null;
+    actionMessage = "";
+    if (reportLinks) {
+      for (const url of [reportLinks.pdfUrl, reportLinks.jsonUrl]) URL.revokeObjectURL(url);
+      reportLinks = null;
+    }
+    for (const format of ["pdf", "json"]) input(format).removeAttribute("href");
+    input("downloads").hidden = true;
+  }
+
+  function resetAssessment() {
+    invalidateActions();
+    input("conclusion").value = "";
+    input("healthy-reference").checked = false;
+    diagnosis = null;
+  }
+
+  const byTime = (a,b) => (b.created || 0) - (a.created || 0) || String(b.id).localeCompare(String(a.id));
+  function recordLabel(record, type) {
+    const timestamp = record.created ? new Date(record.created).toLocaleString(BuckI18n.language === "en" ? "en-GB" : "zh-CN") : "";
+    if (type === "wave") {
+      const name = record.filename || record.id;
+      const similar = waves.some(other => other.id !== record.id && other.filename === record.filename);
+      const mapping = record.mapping || {};
+      return [name, timestamp, similar && record.sha256?.slice(0,8),
+        similar && [mapping.current, mapping.voltage, mapping.pwm].filter(Boolean).join("/")].filter(Boolean).join(" · ");
+    }
+    const result = record.result || {}, method = result.options?.method || result.method;
+    return [record.dataset?.filename || result.filename, tr(methodNames[method] || method || ""), timestamp, record.id.slice(-8)].filter(Boolean).join(" · ");
+  }
+
+  function selectedRuns() {
+    return ["a","b"].map(side => runs.find(r => r.id === ids["run-" + side]));
+  }
+
+  function runUsesWave(run, wave) {
+    const hash=run?.dataset?.sha256 || run?.result?.file_sha256;
+    const mapping=run?.result?.mapping;
+    return Boolean(wave && hash && hash===wave.sha256 && mapping &&
+      ["time","current","voltage","pwm","time_unit","current_unit","voltage_unit"].every(key =>
+        (mapping[key] ?? null) === (wave.mapping?.[key] ?? null)));
+  }
+
+  function alignDefaultRuns() {
+    if (runsPickedByUser) return;
+    const [a,b]=["wave-a","wave-b"].map(key=>waves.find(w=>w.id===ids[key]));
+    if (!a || !b) return;
+    const ra=runs.find(run=>runUsesWave(run,a));
+    const rb=runs.find(run=>run.id!==ra?.id && runUsesWave(run,b));
+    if (ra && rb) {ids["run-a"]=ra.id; ids["run-b"]=rb.id;}
+  }
+
+  function populate(type, rows) {
+    for (const side of ["a","b"]) {
+      const select = input(type + "-" + side);
+      select.replaceChildren(new Option(tr(type === "wave" ? "选择波形记录" : "选择辨识记录"), ""));
+      for (const row of rows) {
+        select.add(new Option(recordLabel(row, type), row.id));
+      }
+      select.value = ids[type + "-" + side] || "";
+      select.title = select.selectedOptions[0]?.textContent || "";
+    }
+  }
+
+  function choosePair(type, rows) {
+    const a = type + "-a", b = type + "-b";
+    if (!rows.some(row => row.id === ids[a])) ids[a] = "";
+    if (!rows.some(row => row.id === ids[b])) ids[b] = "";
+    if (!ids[a] && !ids[b] && rows.length) {
+      ids[a] = (rows[1] || rows[0]).id;
+      ids[b] = rows.length > 1 ? rows[0].id : "";
+    } else if (!ids[b] && ids[a] && rows.length === 2) {
+      ids[b] = rows.find(row => row.id !== ids[a])?.id || "";
+    }
+    populate(type, rows);
+  }
+
+  function syncRecords() {
+    const device = window.BuckDevices?.current();
+    if (device?.scope !== currentScope) {
+      currentScope = device?.scope;
+      ids = {}; catalogKey = null; waves = []; runs = []; runsPickedByUser=false;
+      ++loadVersion; loaded = []; loading = false; loadError = "";
+      resetAssessment();
+    }
+    if (!active()) return;
+    if (!device) { populate("wave",waves); populate("run",runs); render(); return; }
+    const nextWaves = [...BuckDevices.listWaves()].sort(byTime);
+    const nextRuns = [...BuckDevices.listRuns()].sort(byTime);
+    const key = JSON.stringify([nextWaves, nextRuns].map(rows => rows.map(r => [r.id,r.updated,r.created,r.filename])));
+    if (key === catalogKey) return;
+    catalogKey = key; waves = nextWaves; runs = nextRuns;
+    const before = fields.map(name => ids[name]);
+    choosePair("wave", waves); alignDefaultRuns(); choosePair("run", runs);
+    if (fields.some((name, i) => ids[name] !== before[i])) resetAssessment();
+    if (ids["wave-a"] !== before[0] || ids["wave-b"] !== before[1] || loadError) void loadPair();
+    else render();
+  }
+
+  async function loadPair() {
+    const version = ++loadVersion, scope = currentScope;
+    const pair = [ids["wave-a"], ids["wave-b"]];
+    loadError = ""; loaded = []; loading = pair.every(Boolean);
+    render();
+    if (!loading) return;
+    try {
+      const records = await Promise.all(pair.map(id => BuckDevices.loadWave(id)));
+      if (version !== loadVersion || scope !== BuckDevices.current()?.scope) return;
+      if (!records.every((row,i) => row?.id === pair[i] && row.chart?.time_s?.length > 1)) {
+        throw new Error("所选波形数据无法恢复，请在该工作区重新导入 CSV。");
+      }
+      loaded = records;
+    } catch (error) {
+      if (version === loadVersion) loadError = error.message || "波形加载失败";
+    } finally {
+      if (version === loadVersion) { loading = false; render(); }
+    }
+  }
+
+  function plot(svg, channel) {
+    if (!active() || loaded.length !== 2 || !svg.clientWidth) return;
+    const traces = loaded.map(r => ({t:r.chart.time_s, y:r.chart[channel]}));
+    svg.replaceChildren();
+    if (!traces.every(trace => trace.y?.length === trace.t.length)) return;
+    const w = Math.max(160, svg.clientWidth), h = 145, left = 42, right = w-15, top = 12, bottom = h-24;
+    const lo = Math.min(...traces.map(({t}) => t[0])), hi = Math.max(...traces.map(({t}) => t[t.length-1]));
+    let low = Infinity, high = -Infinity;
+    for (const {y} of traces) for (const n of y) if (Number.isFinite(n)) {low=Math.min(low,n); high=Math.max(high,n);}
+    if (hi <= lo || !Number.isFinite(low)) return;
+    const pad = Math.max((high-low)*.09,Math.abs(high)*.005,.001);
+    low -= pad; high += pad;
+    const x = value => left+(value-lo)/(hi-lo)*(right-left), y = value => bottom-(value-low)/(high-low)*(bottom-top);
+    svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+    for (let i=0; i<4; i++) {
+      const yy = top+(bottom-top)*i/3;
+      svg.append(svgNode("line",{x1:left,x2:right,y1:yy,y2:yy,stroke:"#e4eceb","stroke-dasharray":"3 4"}),
+        svgNode("text",{x:left-5,y:yy+3,"text-anchor":"end",fill:"#75888c","font-size":9},fmt(high-(high-low)*i/3,3)));
+    }
+    for (let i=0; i<5; i++) {
+      const value=lo+(hi-lo)*i/4;
+      svg.append(svgNode("text",{x:x(value),y:h-7,"text-anchor":"middle",fill:"#75888c","font-size":9},fmt(value*1e3,3)));
+    }
+    for (const [index, {t, y:values}] of traces.entries()) {
+      const path=[];
+      for (let i=0; i<t.length; i++) {
+        const xx=x(t[i]).toFixed(2), yy=y(values[i]).toFixed(2);
+        path.push(i === 0 ? `M${xx},${yy}` : channel==="pwm" ? `H${xx}V${yy}` : `L${xx},${yy}`);
+      }
+      svg.append(svgNode("path",{d:path.join(" "),fill:"none",stroke:index?"#b66a22":"#147b70",
+        "stroke-width":1.6,"stroke-dasharray":index?"5 3":"none"}));
+    }
+  }
+
+  function drawPlots() {
+    if (input("plots").hidden) return;
+    plot(input("current"),"current_A"); plot(input("voltage"),"voltage_V");
+    if (!input("pwm-wrap").hidden) plot(input("pwm"),"pwm");
+  }
+
+  function parameterStatus(result, key, option) {
+    if (!Number.isFinite(result.parameters?.[key])) return "unavailable";
+    const opts = result.options || {};
+    if (key === "R_ohm") {
+      if (typeof result.R_estimated === "boolean") return result.R_estimated ? "estimated" : "fixed";
+      return opts.mode ? (opts.mode === "LCR" ? "estimated" : "fixed") : "unknown";
+    }
+    if (!opts.mode) return "unknown";
+    if (opts.mode === "FULL_STAGE") {
+      const status = fullStageStatus(result, key, option);
+      return {"忽略":"ignored","固定":"fixed","不可辨识":"unobservable","弱可辨识":"weak","估计":"estimated"}[status];
+    }
+    if (key === "L_H" || key === "C_F") return "estimated";
+    if (!["rL_ohm","rC_ohm"].includes(key)) return "unavailable";
+    if (opts.mode === "LC_RL_RC" && seriesResistanceEstimated(result,key,option)) return "estimated";
+    if ((!opts.include_parasitics && opts.mode !== "LC_RL_RC") || opts[option] === 0) return "ignored";
+    return "fixed";
+  }
+
+  function parameterRows() {
+    const pair = selectedRuns();
+    if (!pair.every(run => run?.result?.parameters)) return [];
+    const rows=[];
+    for (const [key,option,,label,unit,scale] of [...BuckCircuit.parts, ["R_ohm","resistance_ohm","","负载电阻 R","Ω",1]]) {
+      const [statusA,statusB] = pair.map(({result}) => parameterStatus(result,key,option));
+      if ([statusA,statusB].every(v => v==="unavailable" || v==="ignored")) continue;
+      const [a,b] = pair.map(({result},i) => ["unavailable","unobservable","ignored"].includes([statusA,statusB][i]) ? null : result.parameters[key]*scale);
+      rows.push({key,label:tr(label),unit,a,b,statusA,statusB});
+    }
+    return rows;
+  }
+
+  function drawParameters() {
+    const container=input("parameters");
+    container.replaceChildren();
+    const rows=parameterRows();
+    input("scale-note").hidden=rows.length===0;
+    for (const {key,label,unit,a,b,statusA,statusB} of rows) {
+      const block=document.createElement("div"), header=document.createElement("header"), title=document.createElement("strong");
+      block.className="compare-param"; block.dataset.parameter=key;
+      title.textContent=label+" ("+unit+")"; header.append(title);
+      if (a>0 && b!==null && [statusA,statusB].every(s=>s==="estimated" || s==="weak")) {
+        const delta=document.createElement("small"), pct=(b-a)/a*100;
+        delta.textContent=`Δ ${pct>0?"+":""}${fmt(pct,4)}%`; header.append(delta);
+      }
+      block.append(header);
+      const maximum=Math.max(a??0,b??0);
+      for(const [letter,value,status] of [["A",a,statusA],["B",b,statusB]]) {
+        const line=document.createElement("div"), letterNode=document.createElement("span"), track=document.createElement("span");
+        const bar=document.createElement("i"), text=document.createElement("span");
+        line.className="compare-param-line"+(letter==="B"?" second":"");
+        letterNode.textContent=letter; track.className="compare-param-track"; track.setAttribute("aria-hidden","true");
+        bar.style.width=(value!==null && maximum>0 ? 100*value/maximum : 0)+"%";
+        track.append(bar); text.textContent=fmt(value,6)+" · "+tr(statusLabels[status]);
+        line.append(letterNode,track,text); block.append(line);
+      }
+      container.append(block);
+    }
+  }
+
+  function hasGateFiles() {
+    return loaded.length === 2 && loaded.every(wave => wave.mapping?.pwm && wave.file instanceof Blob);
+  }
+
+  function updateButtons() {
+    const twoRuns = selectedRuns().every(Boolean), twoWaves = loaded.length === 2;
+    const busy = Boolean(actionController);
+    input("healthy-reference").disabled = !hasGateFiles();
+    input("diagnose").disabled = busy || !state.connected || !hasGateFiles() || !input("healthy-reference").checked;
+    input("conclusion").disabled = !twoRuns && !twoWaves;
+    input("explain").disabled = busy || historyLocked() || !state.connected || (!twoRuns && !twoWaves);
+    input("export").disabled = busy || !state.connected || (!twoRuns && !twoWaves);
+  }
+
+  function renderDiagnosis() {
+    const out = input("diagnosis");
+    if (!diagnosis) {
+      ui(out, loaded.length === 2 && !hasGateFiles() ? "自动故障分析需要两份原始 CSV 和实际门极映射。" : "");
+      return;
+    }
+    const lines = [BuckFault.interpretations[diagnosis.interpretation], BuckFault.reasons[diagnosis.reason]].filter(Boolean).map(tr);
+    if (Number.isFinite(diagnosis.event_time_s)) lines.push(tr("异常起始时间")+" "+fmt(diagnosis.event_time_s*1e6,6)+" µs");
+    if (diagnosis.candidates?.length) lines.push(tr("候选解释")+" · "+
+      diagnosis.candidates.map(key=>tr(BuckFault.candidates[key] || "原因待定")).join(" / "));
+    out.textContent=lines.join("\n");
+  }
+
+  function render() {
+    input("plots").hidden = loaded.length !== 2;
+    const pwm = loaded.length === 2 && loaded.every(r=>r.chart.pwm?.length === r.chart.time_s.length);
+    input("pwm-title").hidden = input("pwm-wrap").hidden = !pwm;
+    ui(input("wave-status"), loading ? "正在读取两份波形…" : loadError || (loaded.length !== 2 ? "请选择同一设备的两份波形记录。" : ""));
+    const pair = selectedRuns();
+    const mismatch = loaded.length === 2 && pair.every(Boolean) && pair.some((run,i)=>!runUsesWave(run,loaded[i]));
+    ui(input("run-status"), !pair.every(Boolean) ? "请选择同一设备的两次辨识结果。" :
+      mismatch ? "所选辨识结果与上方波形的来源或映射不同，请分别解读。" : "");
+    drawParameters(); renderDiagnosis(); updateButtons();
+    ui(input("action-status"), actionMessage);
+    requestAnimationFrame(drawPlots);
+  }
+
+  function snapshot() {
+    const workspace=BuckDevices.current(), pair=selectedRuns(), manual=input("conclusion").value;
+    const waves=loaded.map(({id,filename,sha256,mapping,created,chart,summary})=>{
+      const {chart:duplicate,...stats}=summary || {};
+      return {id,filename,sha256,mapping,created,summary:stats,chart};
+    });
+    const results=pair.every(Boolean) ? pair.map(run=>{
+      const r=run.result, opts=r.options || {};
+      return {id:run.id,filename:run.dataset?.filename || r.filename || "",
+        sha256:run.dataset?.sha256 || r.file_sha256 || "",method:opts.method || r.method || "",
+        mode:opts.mode || "",mapping:r.mapping,created:run.created,metrics:r.metrics};
+    }) : [];
+    return {workspace:{id:workspace.id,name:workspace.name}, waves,runs:results,parameters:parameterRows(),
+      assessment:{manual:manual || null,manual_label:manual ? tr(manualLabels[manual]) : null,
+        reference_healthy:input("healthy-reference").checked,diagnosis}};
+  }
+
+  async function execute(action) {
+    if (input(action).disabled) return;
+    invalidateActions();
+    const controller=new AbortController(), signal=controller.signal, scope=currentScope;
+    actionController=controller;
+    actionMessage={diagnose:"正在比较电流、电压与门极波形…",explain:"正在发送对比记录…",export:"正在生成对比报告…"}[action];
+    const stale=()=>signal.aborted || scope!==BuckDevices.current()?.scope || !active();
+    render();
+    try {
+      if (action==="diagnose") {
+        diagnosis=null;
+        const result=await BuckComparisonActions.diagnose({waveA:loaded[0],waveB:loaded[1],signal,workspaceId:BuckDevices.current().id});
+        if (!stale()) { diagnosis=result; actionMessage=""; }
+      } else if(action==="explain") {
+        await BuckComparisonActions.explain(snapshot(),{signal});
+        if (!stale()) actionMessage="对比解释已发送至当前对话。";
+      } else {
+        const files=await BuckComparisonActions.exportReport(snapshot(),{signal});
+        if (stale()) { URL.revokeObjectURL(files.pdfUrl); URL.revokeObjectURL(files.jsonUrl); return; }
+        reportLinks=files;
+        for (const format of ["pdf","json"]) {
+          input(format).href=files[format+"Url"]; input(format).download=files[format+"Name"];
+        }
+        input("downloads").hidden=false; actionMessage="";
+      }
+    } catch(error) {
+      if (!stale()) actionMessage=error.message;
+    } finally {
+      if (actionController===controller) { actionController=null; render(); }
+    }
+  }
+
+  function setMode() {
+    const compare=active(), heading=compare ? "波形与辨识结果对比" : "波形与辨识结果";
+    ui(get("analysis-heading"), heading);
+    BuckI18n.attr(get("analysis-panel"),"aria-label",heading);
+    ui(get("analysis-description"), compare ? "对比当前设备的两次波形与参数辨识记录。" : "查看测量波形、模型预测与验证误差。");
+    get("analysis-panel").classList.toggle("comparing",compare);
+    get("comparison-panel").hidden=!compare;
+    if(compare) { syncRecords(); render(); }
+    else { invalidateActions(); requestAnimationFrame(drawCharts); }
+  }
+
+  for (const name of fields) input(name).addEventListener("change", () => {
+    const [type,side]=name.split("-"), other=type+(side==="a"?"-b":"-a"), next=input(name).value;
+    if (next && next===ids[other]) ids[other]=ids[name];
+    ids[name]=next;
+    populate(type,type==="wave"?waves:runs);
+    if (type==="wave") {
+      alignDefaultRuns(); populate("run",runs); resetAssessment(); void loadPair();
+    } else {
+      runsPickedByUser=true; invalidateActions(); input("conclusion").value=""; render();
+    }
+  });
+  input("healthy-reference").addEventListener("change",()=>{ invalidateActions(); diagnosis=null; render(); });
+  input("conclusion").addEventListener("change",()=>{ invalidateActions(); render(); });
+  for(const action of ["diagnose","explain","export"]) input(action).addEventListener("click",()=>void execute(action));
+  mode.addEventListener("change", setMode);
+  document.addEventListener("buck-device-change",syncRecords);
+  document.addEventListener("buck-language-change",()=>{
+    invalidateActions();
+    manualOptions(); populate("wave",waves); populate("run",runs);
+    if(active()) render();
+  });
+  new ResizeObserver(()=>{if(active()) drawPlots();}).observe(input("plots"));
+  manualOptions(); setMode();
+  window.BuckComparisonView={updateButtons};
+});

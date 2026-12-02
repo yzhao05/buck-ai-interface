@@ -32,6 +32,7 @@ function displayedExperiment() {
 }
 function resultLibraryRuns(){
   return mergeExperiments(activeConversation?.experiments,conversationCache.get(activeConversation?.id)?.experiments)
+    .filter(run=>BuckDevices.ownsRun(run.id))
     .sort((a,b)=>b.created-a.created || b.id.localeCompare(a.id));
 }
 function chatResultLibrary(){
@@ -43,7 +44,7 @@ function chatResultLibrary(){
 }
 function chatExperiments() {
   // Small summary channel; detailed snapshots travel separately in result_library.
-  return (readConversation(activeConversation.id)?.experiments || []).map(run=>({
+  return (readConversation(activeConversation.id)?.experiments || []).filter(run=>BuckDevices.ownsRun(run.id)).map(run=>({
     id:run.id,dataset:{filename:run.dataset.filename,sha256:run.dataset.sha256},
     method:run.result.method || run.result.options?.method || null,
     pwm_source:run.result.options?.pwm_source || null,
@@ -79,6 +80,7 @@ async function recoverExperiments() {
   try {
     const response=await api("/api/experiments");
     if (activeConversation!==record) return;
+    for (const [id,device] of Object.entries(response.device_jobs || {})) BuckDevices.jobStarted(id,device);
     record.experiments=mergeExperiments(record.experiments,response.experiments);
     persistConversation();
   } catch (error) {
@@ -89,9 +91,9 @@ function renderExperiments() {
   renderResultLibrary();
   const list=$("experiment-runs");if (!list) return;
   list.replaceChildren();
-  const runs=activeConversation?.experiments || [];
+  const runs=(activeConversation?.experiments || []).filter(run=>BuckDevices.ownsRun(run.id));
   ui($("experiment-count"),"已保存实验");$("experiment-count-number").textContent=String(runs.length);
-  ui($("experiment-empty"),"完成辨识后自动保存，可让助手对比本会话的多次实验。");$("experiment-empty").hidden=Boolean(runs.length);
+  ui($("experiment-empty"),"此处列出当前设备在本会话中完成的辨识。");$("experiment-empty").hidden=Boolean(runs.length);
   for (const [index,run] of runs.entries()) {
     const row=document.createElement("li"), p=run.result.parameters, opts=run.result.options || {};
     const name=document.createElement("strong");name.textContent=`${index+1}. ${run.dataset.filename}`;
@@ -115,7 +117,7 @@ function closeResultLibrary() {
 function renderResultLibrary() {
   const runs=resultLibraryRuns();
   const list=$("result-library-list");list.replaceChildren();
-  ui($("result-library-status"),runs.length ? "按完成时间从新到旧排列" : "本对话暂无已完成的辨识记录。");
+  ui($("result-library-status"),runs.length ? "按完成时间从新到旧排列" : "此设备在本对话中暂无辨识记录。");
   const selected=runs.find(run=>run.id===state.resultId);
   $("selected-result-name").hidden=!selected;
   $("selected-result-name").textContent=selected ? experimentReportName(selected) : "";
@@ -132,7 +134,7 @@ async function selectExperiment(id,{fetchFull=true,persist=true,fromChat=false}=
   if((fromChat ? state.busy||state.syncBusy||state.job : historyLocked()) || !activeConversation)return;
   if(persist && !persistConversation()){notice("当前会话尚未完整保存，已保留在本页；请先重试保存或同步。");return;}
   const run=readConversation(activeConversation.id)?.experiments?.find(item=>item.id===id);
-  if(!run)return;
+  if(!run || !BuckDevices.ownsRun(run.id))return;
   closeResultLibrary();closeAnalysisMenu();
   state.busy=true;controls();
   try{

@@ -7,6 +7,7 @@ const conversationCache = new Map();
 const experimentFields = ["reasoning-mode","vin", "frequency", "fit-mode", "fixed-r", "fit-method", "pann-state", "pann-cycles", "pann-epochs", "start-ms", "end-ms", "train-fraction", "pwm-source", "pwm-denoise", "pwm-filter-cycles", "controller-confirmed", "controller-parameters", "controller-image", "controller-image-name", "selected-result", "chat-images", "chat-pdf"];
 const experimentDefaults = {"reasoning-mode":"thinking",vin:"28", frequency:"100", "fit-mode":"LCR", "fixed-r":"6", "fit-method":"pann", "pann-state":"joint", "pann-cycles":"0", "pann-epochs":"200", "start-ms":"", "end-ms":"", "train-fraction":"70", "pwm-source":"auto", "controller-confirmed":"no"};
 experimentFields.push('controller-image-library','include-parasitics',...BuckCircuit.parts.map(p=>p[2]));
+experimentFields.push('device-workspace-value');
 experimentFields.push(...BuckCircuit.parts.map(p => "seed-" + p[2]));
 Object.assign(experimentDefaults,{"include-parasitics":"false","inductor-resistance":"","capacitor-esr":""});
 experimentDefaults['pwm-denoise']='sg';experimentDefaults['pwm-filter-cycles']='6';
@@ -22,6 +23,10 @@ async function archiveCurrentCsv(file = null, signal) {
   if (!state.dataset) return;
   try {
     const scope = csvScope(), dataset = state.dataset;
+    if (state.deviceWaveSource) {
+      state.csvFile=file || state.csvFile || await historicalCsvFile({...state.deviceWaveSource,prefix:conversationPrefix},signal);
+      return;
+    }
     if (!file) {
       const stored = await window.BuckAttachments.load(scope, dataset.sha256, activeConversation.file_epoch || 0);
       if (stored && await csvDigest(stored.blob)===dataset.sha256) { signal?.throwIfAborted(); state.csvFile = stored.blob; csvWarning(); return; }
@@ -43,6 +48,7 @@ async function ensureDatasetAvailable() {
   catch (error) { if (error.status !== 404) throw error; }
   const previous = state.dataset;
   let blob = state.csvFile;
+  if (!blob && state.deviceWaveSource) blob=await historicalCsvFile({...state.deviceWaveSource,prefix:conversationPrefix});
   if (!blob) {
     try { blob = (await window.BuckAttachments.load(csvScope(), previous.sha256, activeConversation.file_epoch || 0))?.blob; }
     catch { /* Report a recoverable attachment error below. */ }
@@ -97,6 +103,8 @@ function readConversation(id) {
     // Metadata version selects fields, never which immutable messages survive.
     record.messages=mergeMessages(id,disk?.messages || [],cached?.messages || [],record.messages,messages);
     record.experiments=mergeExperiments(cached?.experiments,disk?.experiments,record.experiments,experiments);
+    record.device_catalog=BuckDevices.mergeCatalog(Math.max(disk?.file_epoch||0,cached?.file_epoch||0),
+      disk?.device_catalog,cached?.device_catalog);
     record.updated=record.messages.reduce((latest,m)=>Math.max(latest,m.created),new Date(record.updated).getTime());
     conversationCache.set(id, record); return record;
   } catch { return conversationCache.get(id) || null; }
@@ -116,7 +124,8 @@ function persistConversation() {
   const fields=Object.fromEntries(experimentFields.map(id=>[id,$(id).value]));
   if (serverArchiveOnly()) fields["identification-plan-state"]=$("identification-plan-state").value;
   const changedFields=Object.fromEntries(Object.entries(fields).filter(([id,value])=>value!==activeConversation.fields?.[id]));
-  const attachment = state.dataset ? {dataset:state.dataset, mapping:state.mapping,
+  const attachment = state.dataset ? {dataset:state.dataset, mapping:state.mapping, device:BuckDevices.current().id,
+    ...(state.deviceWaveSource ? {deviceSource:state.deviceWaveSource} : {}),
     mappingDraft:mappingFromForm(), resultId:state.resultId, jobId:state.job, csvEpoch:activeConversation.file_epoch || 0,
     truthDraft:{...state.truthDraft},truthComparison:state.truthComparison} : pendingAttachment;
   const saved={...latest,
@@ -124,6 +133,8 @@ function persistConversation() {
     fields:{...latest.fields,...changedFields},
     attachment:JSON.stringify(attachment)!==JSON.stringify(activeConversation.attachment) ? attachment : latest.attachment,
     file_epoch:Math.max(activeConversation.file_epoch || 0,latest.file_epoch || 0)};
+  saved.device_catalog=BuckDevices.mergeCatalog(saved.file_epoch,...candidates.map(r=>r.device_catalog));
+  activeConversation.device_catalog=saved.device_catalog;
   if(saved.attachment && (saved.attachment.csvEpoch || 0)!==saved.file_epoch)saved.attachment=null;
   if(JSON.stringify([saved.draft,saved.fields,saved.attachment,saved.file_epoch])!==JSON.stringify([latest.draft,latest.fields,latest.attachment,latest.file_epoch])) {
     saved.meta_updated=Math.max(Date.now(),(latest.meta_updated || 0)+1);
@@ -208,6 +219,7 @@ function rememberMessage(role, content, response = null, mode = "", images = [])
   return item;
 }
 function resetExperiment() {
+  state.deviceWaveSource=null;
   window.BuckHarness?.reset();
   closeCsvLibrary();
   pendingAttachment=null;
@@ -225,10 +237,12 @@ function resetExperiment() {
 }
 async function restoreAttachment(attachment) {
   if (!attachment?.dataset) return;
+  if ((attachment.device || "") !== BuckDevices.current().id) {pendingAttachment=null;return;}
   if (!state.connected) { ui($("chat-context"),"历史 CSV 需重新关联"); return; }
   state.busy=true; controls();
   try {
     state.dataset=attachment.dataset;
+    state.deviceWaveSource=attachment.deviceSource || null;
     await ensureDatasetAvailable();
     await archiveCurrentCsv();
     fillMappings(state.dataset);
@@ -255,7 +269,7 @@ async function restoreAttachment(attachment) {
     } else if (!resumed && jobId && attachment.mapping) {
       try {
         const job=await api(`/api/jobs/${jobId}`);
-        if (job.status === "complete" && resultMatchesData(job.result)) {
+        if (job.status === "complete" && BuckDevices.ownsRun(jobId) && resultMatchesData(job.result)) {
           state.result=job.result; state.resultId=jobId; restoreTruthComparison(attachment);displayResult();
         }
         else if (["running","queued"].includes(job.status)) void watchJob(jobId);
@@ -297,6 +311,15 @@ async function deleteConversation() {
   finally { state.busy=false; controls(); }
   if (!activeConversation) await newConversation();
 }
+async function restoreConversationExperiment(record) {
+  const selectedId=record?.fields?.["selected-result"], attachment=record?.attachment;
+  if (!state.dataset) await restoreAttachment(attachment);
+  if (activeConversation?.id!==record?.id) return;
+  await recoverExperiments();
+  if (selectedId && activeConversation?.id===record.id && !state.job)
+    await selectExperiment(selectedId,{attachment});
+}
+
 async function openConversation(id, saveCurrent = true) {
   if (historyLocked()) return;
   if (saveCurrent && !persistConversation()) {
@@ -304,7 +327,6 @@ async function openConversation(id, saveCurrent = true) {
   }
   const record=readConversation(id);
   if (!record) return;
-  const selectedResultId=record.fields?.["selected-result"];
   activeConversation=record; sessionId=record.id;
   $("chat-image-dialog").close();
   notice(); resetExperiment(); clearChat();
@@ -335,9 +357,7 @@ async function openConversation(id, saveCurrent = true) {
   state.history=record.messages.filter(m=>m.mode!=="请求未完成").map(m=>({role:m.role,content:m.content.slice(0,8000)})).slice(-10);
   try { if (!(archiveBootstrap && archivePreferredId)) localStorage.setItem(conversationPrefix+"active",id); } catch { /* persist reports storage errors */ }
   renderHistory();
-  await restoreAttachment(record.attachment);
-  await recoverExperiments();
-  if(selectedResultId)await selectExperiment(selectedResultId);
+  await restoreConversationExperiment(record);
   renderExperiments();
   $("chat-messages").scrollTop=$("chat-messages").scrollHeight;
   controls();
@@ -380,8 +400,10 @@ async function analyzeInNewConversation() {
       "train-fraction":String(opts.train_fraction*100),"pann-epochs":String(opts.epochs),
       "pann-state":opts.pann_initial_state,"pann-cycles":String(opts.pann_window_cycles)};
     if(truthComparison)truthComparison.result_id=copied.job_id;
+    const device=BuckDevices.current().id;
     const record={id:copied.session_id,updated:now,meta_updated:now,messages:[],draft:"",fields,file_epoch:0,
-      attachment:copied.dataset ? {dataset:copied.dataset,mapping:result.mapping,mappingDraft:result.mapping,resultId:copied.job_id,jobId:null,csvEpoch:0,truthDraft,truthComparison} : null,
+      device_catalog:BuckDevices.mergeCatalog(0,{names:device?[device]:[],jobs:{[copied.job_id]:device}}),
+      attachment:copied.dataset ? {dataset:copied.dataset,mapping:result.mapping,mappingDraft:result.mapping,resultId:copied.job_id,jobId:null,csvEpoch:0,truthDraft,truthComparison,device} : null,
       experiments:[{id:copied.job_id,created:now,updated:now,dataset:copied.dataset ? {filename:copied.dataset.filename,sha256:copied.dataset.sha256} : {...snapshot.dataset},
         result:experimentSnapshot(result),ground_truth:comparison?{result_id:copied.job_id,...comparison.ground_truth}:null}]};
     // Save the destination before leaving the source. A storage error keeps the source open.

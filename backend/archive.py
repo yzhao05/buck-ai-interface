@@ -11,7 +11,7 @@ import sqlite3
 import threading
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Header, HTTPException, UploadFile
@@ -21,7 +21,7 @@ from pydantic import Field
 from .csv_upload import read_csv_upload
 from .data import MAX_BYTES
 from .memory_usage import log_memory
-from .schemas import StrictModel, SavedExperiment
+from .schemas import Mapping, StrictModel, SavedExperiment
 from .vision import ChatImage
 
 
@@ -35,6 +35,25 @@ class SavedMessage(StrictModel):
     images: list[ChatImage] = Field(default_factory=list, max_length=3)
 
 
+DeviceName = Annotated[str, Field(max_length=100)]
+
+
+class DeviceWave(StrictModel):
+    id: UUID
+    created: int = Field(ge=0, le=9007199254740991)
+    epoch: int = Field(default=0, ge=0, le=9007199254740991)
+    device: DeviceName = ""
+    filename: str = Field(max_length=500)
+    sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    mapping: Mapping | None = None
+
+
+class DeviceCatalog(StrictModel):
+    names: list[DeviceName] = Field(default_factory=list)
+    waves: list[DeviceWave] = Field(default_factory=list)
+    jobs: dict[str, DeviceName] = Field(default_factory=dict)
+
+
 class SavedConversation(StrictModel):
     id: UUID
     updated: int = Field(ge=0, le=9007199254740991)
@@ -42,7 +61,8 @@ class SavedConversation(StrictModel):
     file_epoch: int = Field(default=0, ge=0, le=9007199254740991)
     draft: str = Field(default="", max_length=4000)
     # Includes seven optional CircuitFit seed inputs and the hosted plan state.
-    fields: dict[str, str] = Field(default_factory=dict, max_length=39)
+    fields: dict[str, str] = Field(default_factory=dict, max_length=40)
+    device_catalog: DeviceCatalog = Field(default_factory=DeviceCatalog)
     attachment: dict | None = None
     messages: list[SavedMessage] = Field(default_factory=list, max_length=10000)
     experiments: list[SavedExperiment] = Field(default_factory=list, max_length=200)
@@ -151,6 +171,16 @@ class ArchiveStore:
             merged["experiments"] = sorted(experiments.values(), key=lambda r:(r["created"],r["id"]))
             merged["updated"] = max(previous["updated"],incoming["updated"])
             merged["file_epoch"] = max(previous.get("file_epoch",0),incoming.get("file_epoch",0))
+            # Device ownership belongs to the original measurement/job. A later
+            # upload from a stale tab may add IDs but cannot reassign existing IDs.
+            catalogs = [incoming.get("device_catalog", {}), previous.get("device_catalog", {})]
+            device_waves = {w["id"]: w for c in catalogs for w in c.get("waves", [])
+                            if w.get("epoch", 0) == merged["file_epoch"]}
+            merged["device_catalog"] = {
+                "names": sorted({name for c in catalogs for name in c.get("names", [])}),
+                "waves": [device_waves[k] for k in sorted(device_waves)],
+                "jobs": {key: name for c in catalogs for key, name in c.get("jobs", {}).items()},
+            }
             attachment = merged.get("attachment")
             if attachment and attachment.get("csvEpoch",0) != merged["file_epoch"]: merged["attachment"] = None
             encoded = json.dumps(merged,ensure_ascii=False)
