@@ -2,6 +2,7 @@
 "use strict";
 window.BuckI18n = (() => {
   const english = {
+    "加载上次波形": "Load last waveform",
     "设备工作区": "Device workspace",
     "默认工作区": "Default workspace",
     "选择已有设备工作区": "Select an existing device workspace",

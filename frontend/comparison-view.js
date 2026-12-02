@@ -14,6 +14,7 @@ document.addEventListener("DOMContentLoaded", () => {
   let ids = {}, waves = [], runs = [], loaded = [], loading = false, loadError = "", actionMessage = "";
   let diagnosis = null, reportLinks = null;
   let runsPickedByUser = false;
+  let autoSelectWaves = true;
 
   function manualOptions() {
     const select = input("conclusion"), saved = select.value;
@@ -92,6 +93,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const a = type + "-a", b = type + "-b";
     if (!rows.some(row => row.id === ids[a])) ids[a] = "";
     if (!rows.some(row => row.id === ids[b])) ids[b] = "";
+    if (type === "wave" && !autoSelectWaves) { populate(type, rows); return; }
     if (!ids[a] && !ids[b] && rows.length) {
       ids[a] = (rows[1] || rows[0]).id;
       ids[b] = rows.length > 1 ? rows[0].id : "";
@@ -104,6 +106,7 @@ document.addEventListener("DOMContentLoaded", () => {
   function syncRecords() {
     const device = window.BuckDevices?.current();
     if (device?.scope !== currentScope) {
+      if (currentScope !== undefined && active()) autoSelectWaves=false;
       currentScope = device?.scope;
       ids = {}; catalogKey = null; waves = []; runs = []; runsPickedByUser=false;
       ++loadVersion; loaded = []; loading = false; loadError = "";
@@ -340,7 +343,7 @@ document.addEventListener("DOMContentLoaded", () => {
     ui(get("analysis-description"), compare ? "对比当前设备的两次波形与参数辨识记录。" : "查看测量波形、模型预测与验证误差。");
     get("analysis-panel").classList.toggle("comparing",compare);
     get("comparison-panel").hidden=!compare;
-    if(compare) { syncRecords(); render(); }
+    if(compare) { autoSelectWaves=true; catalogKey=null; syncRecords(); render(); }
     else { invalidateActions(); requestAnimationFrame(drawCharts); }
   }
 

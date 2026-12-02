@@ -41,10 +41,10 @@ entry('mapping', '信号与单位映射及应用并检查数据', 'mapping-detai
       '列映射 时间列 电流列 电压列 PWM列 单位 mapping time current voltage units apply',
       '时间、电感电流、输出电压下拉框指定 CSV 的对应列；PWM 可不选，选中时必须是实际 0/1 开关状态而不是占空比。时间单位 s/ms/us/ns，电流 A/mA，电压 V/mV，应匹配文件原始数值。修改映射后需点击“应用并检查数据”，才重新校验、换算和显示统计；未应用时映射不可用于辨识。此按钮不启动辨识。')
 entry('device-workspace', '导入波形下方的设备工作区',
-      'device-workspace-input device-workspace-toggle device-workspace-list',
+      'device-workspace-input device-workspace-toggle device-workspace-list device-workspace-restore',
       '哪台设备 工作区 新建设备 切换设备 设备名 workspace device selector',
       '在「导入波形」下方输入设备名称并按 Enter 即可选用这个工作区，也可点击旁边的箭头选择已有设备。'
-      '之后上传的 CSV 和完成的参数辨识归入所选设备，供同一私有档案中的设备对比使用。旧记录归入默认工作区。', 'frontend/device-workspaces.js')
+      '输入设备名称后直接打开列表也会保存名称。切换设备只更新工作区和记录列表；在对比视图中选择 A、B 后读取波形。要继续使用该设备最近的 CSV，可点击「加载上次波形」。之后上传的 CSV 和完成的参数辨识归入所选设备，供同一私有档案中的设备对比使用。旧记录归入默认工作区。', 'frontend/device-workspaces.js')
 entry('device-comparison', '波形与辨识结果对比：选择参考与待测记录',
       'comparison-mode compare-wave-a compare-wave-b compare-run-a compare-run-b compare-healthy-reference compare-diagnose compare-conclusion compare-explain compare-export',
       '两次结果对比 设备 波形叠加 参数趋势 健康 感性容性衰退 器件短路 开路 人工判定 解释 导出 comparison waveform overlay results',

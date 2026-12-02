@@ -102,10 +102,12 @@ window.BuckDevices = (() => {
     input().setAttribute("aria-expanded","false");
   }
   function deviceNames() {
-    return ["", ...new Set(sources().flatMap(r=>[...(catalog(r).names || []),r.fields?.["device-workspace-value"] || ""]).filter(Boolean))];
+    return ["", ...new Set(sources().flatMap(r=>[...(catalog(r).names || []),r.fields?.["device-workspace-value"],
+      ...(catalog(r).waves || []).map(w=>w.device),...Object.values(catalog(r).jobs || {})]).filter(Boolean))];
   }
   function openList() {
-    if (historyLocked()) return;
+    if (!activeConversation || historyLocked()) return;
+    if (!input().disabled && input().value!==selected()) void switchTo(input().value);
     const menu=$("device-workspace-list");menu.replaceChildren();
     for (const name of deviceNames()) {
       const option=document.createElement("button");
@@ -120,7 +122,10 @@ window.BuckDevices = (() => {
     const scope=current().scope;
     const locked=!activeConversation || historyLocked();
     input().disabled=locked;$("device-workspace-toggle").disabled=locked;
-    if (scope!==lastScope || document.activeElement!==input()) input().value=selected();
+    const restoreButton=$("device-workspace-restore");
+    restoreButton.hidden=Boolean(state.dataset) || !activeConversation || !listWaves().length;
+    restoreButton.disabled=locked;
+    if (scope!==lastScope || !$("device-workspace-picker").contains(document.activeElement)) input().value=selected();
     if (scope!==lastScope || locked) closeList();
     const inventory=JSON.stringify(sources().map(r=>[r.id,r.updated,r.file_epoch,r.experiments?.length,
       catalog(r).waves?.length,r.meta_updated,r.experiments?.at(-1)?.updated]));
@@ -129,7 +134,7 @@ window.BuckDevices = (() => {
       document.dispatchEvent(new CustomEvent("buck-device-change"));
     }
   }
-  async function switchTo(value) {
+  function switchTo(value) {
     const name=value.trim().normalize("NFC");
     closeList();
     if (!activeConversation || historyLocked()) {input().value=selected();return;}
@@ -139,9 +144,15 @@ window.BuckDevices = (() => {
     const comparing=$("comparison-mode")?.value==="compare" && !$("analysis-panel").hidden;
     if (name) change({names:[name]});
     $("device-workspace-value").value=name;
-    resetExperiment();input().value=name;persistConversation();
+    resetExperiment();notice();input().value=name;persistConversation();
     if (comparing) showWaveform();
     controls();
+  }
+  async function restoreLatest() {
+    const device=input().value.trim().normalize("NFC");
+    if (device!==selected()) switchTo(device);
+    if (device!==selected()) return;
+    if (!activeConversation || historyLocked() || state.dataset) return;
     const wave=listWaves()[0];
     if (!wave) return;
     restoring=wave;
@@ -157,6 +168,7 @@ window.BuckDevices = (() => {
   }
   function bind() {
     const field=input(), group=$("device-workspace-picker"), toggle=$("device-workspace-toggle"), menu=$("device-workspace-list");
+    $("device-workspace-restore").onclick=restoreLatest;
     toggle.onclick=()=>menu.hidden?openList():closeList();
     field.addEventListener("keydown",event=>{
       if (event.isComposing) return;

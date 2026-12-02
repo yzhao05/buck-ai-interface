@@ -123,11 +123,25 @@ const sample = (name, filename) => ({
     const bSecond = await fit();
     assert.deepEqual(await page.evaluate(() => BuckDevices.listRuns().map(run => run.id).sort()),[bFirst,bSecond].sort());
     assert.deepEqual(await page.evaluate(() => BuckDevices.listWaves().map(w => w.filename).sort()),['bench-b-only.csv','bench-b-second.csv']);
+    const automaticReads=[];
+    const trackRead=request=>{
+      const path=new URL(request.url()).pathname;
+      if (path.includes('/files/') || ['/api/datasets','/api/analyze','/api/comparisons/waveform'].includes(path)) automaticReads.push(path);
+    };
+    page.on('request',trackRead);
     await page.locator('#device-workspace-toggle').click();
     await page.locator('#device-workspace-list [role="option"]').filter({hasText:'Bench A'}).click();
     await page.waitForFunction(() => BuckDevices.current().name === 'Bench A');
     await ready();
     assert.deepEqual(await page.evaluate(() => BuckDevices.listWaves().map(w => w.filename).sort()), ['baseline.csv','test.csv']);
+    assert.equal(await page.locator('#compare-wave-a').inputValue(),'');
+    assert.equal(await page.locator('#compare-wave-b').inputValue(),'');
+    assert.equal(await page.evaluate(()=>state.dataset),null);
+    page.off('request',trackRead);
+    assert.deepEqual(automaticReads,[]);
+    await page.locator('#compare-wave-a').selectOption(ids['baseline.csv']);
+    await page.locator('#compare-wave-b').selectOption(ids['test.csv']);
+    await page.locator('#compare-plots').waitFor();
     await page.reload();
     await ready();
     assert.equal(await page.evaluate(() => BuckDevices.current().name), 'Bench A');

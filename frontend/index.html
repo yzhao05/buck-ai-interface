@@ -38,6 +38,7 @@
             <button type="button" id="device-workspace-toggle" aria-label="选择已有设备工作区" aria-controls="device-workspace-list" aria-expanded="false">▾</button>
           </div>
           <div id="device-workspace-list" class="device-workspace-list" role="listbox" aria-label="已有设备工作区" hidden></div>
+          <button type="button" class="button ghost small" id="device-workspace-restore" hidden>加载上次波形</button>
           <input type="hidden" id="device-workspace-value" value="">
         </div>
         <label class="dropzone" id="dropzone" for="csv-file"><span class="upload-icon" aria-hidden="true">↥</span><strong>拖入 PLECS CSV</strong><span>或点击选择文件 · 最大 32 MiB</span><input type="file" id="csv-file" accept=".csv,text/csv"></label>

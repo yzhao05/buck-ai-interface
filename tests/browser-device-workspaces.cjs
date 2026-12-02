@@ -36,6 +36,40 @@ function sample(name,offset) {
     async function names(){return page.evaluate(()=>BuckDevices.listWaves().map(w=>w.filename).sort());}
     await page.goto(process.env.TEST_BASE_URL || "http://127.0.0.1:8000");
     await ready();
+    const pickerTest=await browser.newPage();
+    try {
+      await pickerTest.goto(page.url());
+      const field=pickerTest.locator("#device-workspace-input");
+      const arrow=pickerTest.locator("#device-workspace-toggle");
+      const menu=pickerTest.locator("#device-workspace-list");
+      await pickerTest.waitForFunction(()=>activeConversation && state.connected && !historyLocked());
+      await pickerTest.locator("#csv-file").setInputFiles(sample("default.csv",0));
+      await pickerTest.waitForFunction(()=>state.summary && !historyLocked());
+      await field.fill("pann");
+      await arrow.click();
+      assert(await menu.getByRole("option",{name:"pann",exact:true}).count(),"Typing a device and opening its menu must retain its name");
+      const imports=[];
+      pickerTest.on("request",request=>{
+        if(request.method()==="POST" && ["/api/datasets","/api/analyze"].includes(new URL(request.url()).pathname)) imports.push(request.url());
+      });
+      await menu.getByRole("option").first().click();
+      await pickerTest.waitForFunction(()=>BuckDevices.current().id==="");
+      assert(await pickerTest.locator("#device-workspace-restore").isVisible());
+      // The restore button must respect an uncommitted device-name draft.
+      await field.fill("pann");
+      await pickerTest.locator("#device-workspace-restore").click();
+      await pickerTest.waitForFunction(()=>BuckDevices.current().id==="pann");
+      await arrow.click({timeout:3000});
+      await menu.getByRole("option").first().click();
+      await arrow.click();
+      await menu.getByRole("option",{name:"pann",exact:true}).click();
+      assert.deepEqual(imports,[]);
+      assert.equal(await pickerTest.evaluate(()=>state.dataset),null);
+      await pickerTest.reload();
+      await pickerTest.waitForFunction(()=>activeConversation && !historyLocked());
+      await arrow.click();
+      assert(await menu.getByRole("option",{name:"pann",exact:true}).isVisible());
+    } finally { await pickerTest.close(); }
     await choose("A"); await upload("a-first.csv",0); await upload("a-second.csv",.2);
     assert.deepEqual(await names(),["a-first.csv","a-second.csv"]);
     await page.evaluate(()=>saveIdentificationPlan({version:2,parser:"deepseek",status:"paused",methods:["weighted_integral","pann"],done:[],changes:{},filename:"a-second.csv"}));
@@ -47,6 +81,7 @@ function sample(name,offset) {
     assert.deepEqual(await page.evaluate(async()=>[...(await configurationCatalog()).values()].filter(e=>e.kind==="csv").map(e=>e.name)),["b.csv"]);
     assert.deepEqual(await page.evaluate(async()=>(await historicalCsvEntries()).entries.map(f=>f.filename)),["b.csv"]);
     await choose("A",true);
+    await page.locator("#device-workspace-restore").click();await ready();
     assert.equal(await page.locator("#file-name").textContent(),"a-second.csv");
     assert.deepEqual(await names(),["a-first.csv","a-second.csv"]);
     assert.equal(await page.evaluate(()=>currentIdentificationPlan()?.filename),"a-second.csv");
@@ -55,6 +90,7 @@ function sample(name,offset) {
     await page.locator("#new-chat").click();
     await page.waitForFunction(id=>activeConversation.id!==id,owner);
     await choose("A",true);
+    await page.locator("#device-workspace-restore").click();await ready();
     assert.deepEqual(await names(),["a-first.csv","a-second.csv"]);
     assert.deepEqual(await page.evaluate(async()=>({
       owner:state.deviceWaveSource?.conversationId,
@@ -66,8 +102,10 @@ function sample(name,offset) {
     await page.waitForFunction(()=>state.dataset?.filename==="a-second.csv" && !historyLocked());
     assert.equal(await page.evaluate(()=>BuckDevices.current().id),"A");
     await choose("B",true);
+    await page.locator("#device-workspace-restore").click();await ready();
     await page.locator("#clear-data").click();await ready();
     await choose("A",true);
+    await page.locator("#device-workspace-restore").click();await ready();
     assert.deepEqual(await names(),["a-first.csv","a-second.csv"]);
     assert.equal(await page.locator("#file-name").textContent(),"a-second.csv");
     assert.deepEqual(errors,[]);
