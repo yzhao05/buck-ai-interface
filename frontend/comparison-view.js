@@ -43,6 +43,7 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   const byTime = (a,b) => (b.created || 0) - (a.created || 0) || String(b.id).localeCompare(String(a.id));
+  const inventoryKey = (w,r) => JSON.stringify([w,r].map(rows=>rows.map(item=>[item.id,item.updated,item.created,item.filename])));
   function recordLabel(record, type) {
     const timestamp = record.created ? new Date(record.created).toLocaleString(BuckI18n.language === "en" ? "en-GB" : "zh-CN") : "";
     if (type === "wave") {
@@ -61,11 +62,11 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   const pannComparison = () => input("method").value === "pann";
-  function matchesMethod(run) {
-    const filter = input("method").value, result = run.result || {}, options = result.options || {};
+  function matchesMethod(run, filter = input("method").value) {
+    const result = run.result || {}, options = result.options || {};
     if (!filter) return true;
     if ((options.method || result.method) !== filter) return false;
-    if (!pannComparison()) return true;
+    if (filter !== "pann") return true;
     const statuses = result.diagnostics?.parameter_status;
     return options.mode === "FULL_STAGE" && Boolean(result.mapping?.pwm) &&
       (options.pwm_source === "measured" || result.diagnostics?.drive_source === "measured PWM") &&
@@ -138,10 +139,10 @@ document.addEventListener("DOMContentLoaded", () => {
     if (!active()) return;
     if (!device) { populate("wave",waves); populate("run",runs); render(); return; }
     // A recovered or copied conversation can refer to the same identification job.
-    const nextRuns = mergeExperiments(BuckDevices.listRuns().filter(matchesMethod)).sort(byTime);
+    const nextRuns = mergeExperiments(BuckDevices.listRuns().filter(run=>matchesMethod(run))).sort(byTime);
     const nextWaves = BuckDevices.listWaves().filter(wave => !pannComparison() ||
       nextRuns.some(run => runUsesWave(run,wave))).sort(byTime);
-    const key = JSON.stringify([nextWaves, nextRuns].map(rows => rows.map(r => [r.id,r.updated,r.created,r.filename])));
+    const key = inventoryKey(nextWaves,nextRuns);
     if (key === catalogKey) return;
     catalogKey = key; waves = nextWaves; runs = nextRuns;
     const before = fields.map(name => ids[name]);
@@ -359,6 +360,7 @@ document.addEventListener("DOMContentLoaded", () => {
         }
         input("downloads").hidden=false; actionMessage="";
       }
+      return !stale();
     } catch(error) {
       if (!stale()) actionMessage=error.message;
     } finally {
@@ -366,14 +368,15 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
-  function setMode() {
+  function setMode(sync=true) {
     const compare=active(), heading=compare ? "波形与辨识结果对比" : "波形与辨识结果";
     ui(get("analysis-heading"), heading);
     BuckI18n.attr(get("analysis-panel"),"aria-label",heading);
     ui(get("analysis-description"), compare ? "对比当前设备的两次波形与参数辨识记录。" : "查看测量波形、模型预测与验证误差。");
     get("analysis-panel").classList.toggle("comparing",compare);
     get("comparison-panel").hidden=!compare;
-    if(compare) { autoSelectWaves=true; catalogKey=null; syncRecords(); render(); }
+    BuckFault.refresh();
+    if(compare) { if (sync) {autoSelectWaves=true; catalogKey=null; syncRecords();} render(); }
     else { invalidateActions(); requestAnimationFrame(drawCharts); }
   }
 
@@ -422,5 +425,80 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   new ResizeObserver(()=>{if(active()) drawPlots();}).observe(input("plots"));
   manualOptions(); setMode();
-  window.BuckComparisonView={updateButtons};
+  async function compareFromChat(step) {
+    const filter = step.method === "all" ? "" : step.method ?? input("method").value;
+    const available = mergeExperiments(BuckDevices.listRuns().filter(r=>matchesMethod(r,filter))).sort(byTime);
+    const inventory = BuckDevices.listWaves().filter(w=>filter!=="pann" || available.some(r=>runUsesWave(r,w))).sort(byTime);
+    const scope = BuckDevices.current().scope;
+    const sameView = active() && filter===input("method").value && scope===currentScope;
+    const named=step.wave_a || step.wave_b || step.run_a || step.run_b;
+    if (step.selection==="current" && !sameView && !named && step.then && step.then!=="view")
+      throw Error(tr("请先选择要对比的记录。"));
+    const keepPair=sameView && (step.selection==="current" || (!step.selection && !step.method));
+    const requested = {};
+    for (const [type,rows] of [["run",available],["wave",inventory]]) {
+      for (const side of ["a","b"]) {
+        const explicit = step[type+"_"+side];
+        if (explicit && !rows.some(r=>r.id===explicit)) throw Error(tr("所选记录不属于当前设备或辨识方法。"));
+        requested[type+"-"+side] = explicit ?? (keepPair ? ids[type+"-"+side] || "" : undefined);
+      }
+      const a=type+"-a", b=type+"-b";
+      if (requested[a] == null) requested[a]=(rows[1] && rows[1].id!==requested[b] ? rows[1] : rows.find(r=>r.id!==requested[b]))?.id;
+      if (requested[b] == null) requested[b]=rows.find(r=>r.id!==requested[a])?.id;
+    }
+    if (filter==="pann" || step.wave_a || step.wave_b) {
+      for (const side of ["a","b"]) {
+        const w=inventory.find(w=>w.id===step["wave_"+side]);
+        if (!w) continue;
+        if (!step["run_"+side]) requested["run-"+side]=available.find(r=>runUsesWave(r,w))?.id;
+        if (filter==="pann" && !runUsesWave(available.find(r=>r.id===requested["run-"+side]),w))
+          throw Error(tr("所选记录不属于当前设备或辨识方法。"));
+      }
+    }
+    for (const side of ["a","b"]) {
+      if (!step["run_"+side] || step["wave_"+side]) continue;
+      const run=available.find(r=>r.id===step["run_"+side]);
+      requested["wave-"+side]=inventory.find(w=>runUsesWave(run,w))?.id || "";
+    }
+    if (requested["run-a"] && requested["run-a"]===requested["run-b"]) {
+      if (step.run_a || step.run_b) throw Error(tr("请指定两条不同的辨识记录。"));
+      requested["run-b"]="";
+    }
+    const previous = {...ids};
+    showWaveform();
+    mode.value="compare"; input("method").value=filter;
+    currentScope=scope; waves=inventory; runs=available; catalogKey=inventoryKey(waves,runs);
+    Object.assign(ids,requested);
+    runsPickedByUser=true; populate("run",runs);
+    if (pannComparison()) alignPannWaves(); else populate("wave",waves);
+    if (!sameView || previous["wave-a"]!==ids["wave-a"] || previous["wave-b"]!==ids["wave-b"]) resetAssessment();
+    else invalidateActions();
+    setMode(false);
+    window.BuckDeviceBaseline?.load();
+    const version=loadVersion+1;
+    await Promise.all([loadPair(),window.BuckDeviceBaseline?.ready()]);
+    if (scope!==BuckDevices.current().scope || version!==loadVersion || !active()) throw Error(tr("对比选择已变化。"));
+    const pair=snapshot();
+    if ((step.wave_a || step.wave_b) && !pair.waves.length && ids["wave-a"]!==ids["wave-b"])
+      throw Error(input("wave-status").textContent);
+    if (!pair.runs.length && !pair.waves.length) throw Error(input("run-status").textContent || input("wave-status").textContent);
+    if (step.then && step.then!=="view") {
+      if (step.then==="diagnose" && hasGateFiles() && !input("healthy-reference").checked) {
+        if (!window.confirm(loaded[0].filename+"\n"+tr("请确认 A 是相同初态、同工况的健康波形。")))
+          throw Error(tr("当前选择尚不满足此操作的条件。"));
+        input("healthy-reference").checked=true; render();
+      }
+      if (input(step.then).disabled) throw Error(tr("当前选择尚不满足此操作的条件。"));
+      const completed=await execute(step.then);
+      if (scope!==BuckDevices.current().scope || version!==loadVersion || !active()) throw Error(tr("对比选择已变化。"));
+      if (!completed) throw Error(tr(actionMessage || "操作未完成。"));
+    }
+    return [tr("波形与辨识结果对比"),
+      ...pair.waves.map((w,i)=>"CSV "+String.fromCharCode(65+i)+" · "+w.filename),
+      ...pair.runs.map((r,i)=>tr("辨识记录")+" "+String.fromCharCode(65+i)+" · "+r.filename),
+      ...pair.parameters.map(row=>row.label+" ("+row.unit+") · "+tr("设备基准")+" "+(row.baseline??"—")+" / A "+fmt(row.a,6)+" / B "+fmt(row.b,6)),
+      input("wave-status").textContent, step.then==="export" ? tr("已生成对比报告。") : "",
+      step.then==="diagnose" ? input("diagnosis").textContent : ""].filter(Boolean).join("\n");
+  }
+  window.BuckComparisonView={updateButtons,compareFromChat,sevenPann:run=>matchesMethod(run,"pann")};
 });

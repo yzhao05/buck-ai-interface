@@ -50,10 +50,12 @@ const BuckFault = (() => {
     if (subject !== currentSubject()) {
       subject = currentSubject(); clearResult();
     }
-    field("panel").hidden = !state.dataset;
+    const visible = !document.getElementById("comparison-panel").hidden && Boolean(state.dataset);
+    field("panel").hidden = !visible;
     field("subject-name").textContent = state.dataset?.filename || "";
-    const locked = historyLocked() || !state.connected || working;
-    field("choose").disabled = locked || !state.dataset;
+    const locked = !visible || historyLocked() || !state.connected || working;
+    field("choose").disabled = locked;
+    field("file").disabled = locked;
     for (const key of [...names, ...units]) field(key).disabled = locked;
     field("run").disabled = locked || !state.mapping?.pwm || !validReference();
     const hint = !state.mapping?.pwm ? "请先在当前 CSV 的信号映射中选择并应用实际门极 PWM 列。" :

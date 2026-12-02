@@ -30,7 +30,34 @@ function fixture(name, header) {
     await page.waitForSelector('#send-chat:not([disabled])');
     await page.locator('#csv-file').setInputFiles(subject);
     await page.waitForSelector('#chart-container:not([hidden])');
-    await page.locator('#fault-panel > summary').click();
+    const fault = page.locator('#fault-panel');
+    assert(await fault.isHidden());
+    assert(await page.locator('#fault-choose').isDisabled());
+    await page.locator('#comparison-mode').selectOption('compare');
+    assert.equal(await page.locator('#comparison-panel > :last-child').getAttribute('id'),'fault-panel');
+    const mapReceipt=await page.evaluate(async()=>{
+      const id=crypto.randomUUID();
+      return BuckWorkspaceCommands.apply({id,steps:[{op:'expand',target:'fault-map'}]},
+        {request_id:id,scope:BuckDevices.current().scope,comparison:BuckWorkspaceCommands.selection()});
+    });
+    assert.match(mapReceipt,/请先选择健康参考 CSV|Choose the healthy reference CSV first/);
+    // A pending native picker must stay bound to the view in which it was requested.
+    await page.evaluate(async()=>{
+      const id=crypto.randomUUID(), ctx={request_id:id,scope:BuckDevices.current().scope,
+        comparison:BuckWorkspaceCommands.selection(),conversation:activeConversation.id};
+      await BuckWorkspaceCommands.apply({id,steps:[{op:'activate',target:'fault-choose'}]},ctx);
+      const article=document.createElement('article');
+      if (!ctx.resume) throw Error('Missing picker continuation');
+      let opened=false;
+      ctx.resume=()=>{opened=true;};
+      BuckWorkspaceCommands.continuation(article,ctx);
+      const mode=document.getElementById('comparison-mode');
+      mode.value='single';mode.dispatchEvent(new Event('change'));
+      article.querySelector('button').click();
+      if (opened) throw Error('Stale picker opened in single view');
+    });
+    await page.locator('#comparison-mode').selectOption('compare');
+    if (!await fault.evaluate(el=>el.open)) await fault.locator(':scope > summary').click();
     const recordUpload = page.waitForResponse(response => {
       const url=new URL(response.url());
       return url.pathname==='/api/datasets' && url.searchParams.get('reference_purpose')==='fault';
@@ -63,6 +90,17 @@ function fixture(name, header) {
     const responseBody = await response.json();
     const result = page.locator('#fault-result');
     await result.waitFor();
+    await page.locator('#comparison-mode').selectOption('single');
+    assert(await fault.isHidden());
+    assert(await run.isDisabled());
+    await page.evaluate(async () => {
+      const id=crypto.randomUUID();
+      await BuckWorkspaceCommands.apply({id,steps:[{op:'expand',target:'fault-panel'}]}, {
+        request_id:id, scope:BuckDevices.current().scope, comparison:BuckWorkspaceCommands.selection()
+      });
+    });
+    assert.equal(await page.locator('#comparison-mode').inputValue(),'compare');
+    assert(await result.isVisible());
     if (live) {
       console.log('Live diagnosis', responseBody.status, responseBody.interpretation, responseBody.event_time_s, responseBody.candidates);
       if(process.env.FAULT_EXPECTED_STATUS) assert.equal(responseBody.status,process.env.FAULT_EXPECTED_STATUS);

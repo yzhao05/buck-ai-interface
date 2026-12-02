@@ -46,17 +46,26 @@ entry('device-workspace', '导入波形下方的设备工作区',
       '在「导入波形」下方输入设备名称并按 Enter 即可选用这个工作区，也可点击旁边的箭头选择已有设备。'
       '输入设备名称后直接打开列表也会保存名称。切换设备只更新工作区和记录列表；在对比视图中选择 A、B 后读取波形。要继续使用该设备最近的 CSV，可点击「加载上次波形」。之后上传的 CSV 和完成的参数辨识归入所选设备，供同一私有档案中的设备对比使用。旧记录归入默认工作区。', 'frontend/device-workspaces.js')
 entry('device-comparison', '波形与辨识结果对比：选择参考与待测记录',
-      'comparison-mode baseline-save baseline-reload compare-method compare-wave-a compare-wave-b compare-run-a compare-run-b compare-healthy-reference compare-diagnose compare-conclusion compare-explain compare-export',
+      'comparison-mode baseline-save baseline-reload compare-method compare-wave-a compare-wave-b compare-run-a compare-run-b compare-healthy-reference compare-diagnose compare-conclusion compare-explain compare-export compare-pdf compare-json',
       '两次结果对比 设备 波形叠加 参数趋势 健康 感性容性衰退 器件短路 开路 人工判定 解释 导出 comparison waveform overlay results',
       '点击右栏标题旁的下箭头，选择「波形与辨识结果对比」。在当前设备的记录里选参考 A 和待测 B，查看测量波形叠加、两次辨识的参数值与状态。'
       '波形对比上方的「设备基准参数」可保存当前设备已确认的 L、rL、Cw、C、rC、ESL 和 Ron。七项填齐后点击「保存基准参数」，切回同一设备可查看或更新。'
       '各参数按设备基准、A、B 排列。结果标题右侧可选择辨识方法。PANN 七参数选择使用全部留空、实际门极 PWM 的完整功率级结果，按 CSV 内容和信号映射关联两侧波形。'
       '确认波形 A 为相同初态和工况的健康参考后，可用两份记录的实际门极、电流和电压检测变化，并查看候选原因。'
       '人工判定、波形检测和参数变化分别展示。让 Agent 解释或导出对比报告时会使用界面上所选的 A、B 记录。', 'frontend/comparison-view.js')
-entry('fault-diagnosis', '波形下方的器件故障检测与健康参考对照',
+entry('workspace-commands', '用 DeepSeek 对话操作工作台与发起对比', '',
+      '聊天指令 发起对比 最近两次 选择波形 筛选方法 基准 对比报告 自然语言 workspace commands compare by chat',
+      '说“对比当前设备最近两次七参数 PANN 结果”可直接打开右栏并选择方法及记录。说“以 healthy.csv 作 A、test.csv 作 B，解释波形差异”可按当前设备的文件匹配；同名多条时可指定记录 ID。'
+      '说“导出当前对比报告”使用当次选择。指定方法可用 pann、circuit_fit、weighted_integral；历史积分记录可用 integral。PANN 需要已完成的七参数实测门极记录。只问“怎么用”时提供说明。'
+      '也可要求切换设备、展开面板、调整波形显示、选结果或打开设置。例如“把当前波形放大到 20 至 22 微秒”使用 zoom，start_s=0.000020、end_s=0.000022，单位为秒。“恢复全时段”使用 view-full。配置和开始辨识沿用专用辨识工具。文件选择、凭据和健康工况确认由用户在定位到的原控件完成。控件禁用、记录不足、同名多条都会影响可执行性。', 'frontend/workspace-commands.js')
+entry('baseline-values', '保存当前设备的七项已确认基准', 'baseline-L_uH baseline-rL_ohm baseline-Cw_pF baseline-C_uF baseline-rC_ohm baseline-ESL_nH baseline-Ron_ohm',
+      '保存基准 七个值 用户确认 单位 L C rL Cw rC ESL Ron baseline save seven reference',
+      '说“保存当前设备基准，L=68 µH、rL=0.22 Ω、Cw=47 pF、C=330 µF、rC=0.12 Ω、ESL=22 nH、Ron=0.065 Ω”。依次设置所给控件，再调用 baseline-save。'
+      '完整七项才可首次保存，主电感和输出电容必须大于零，寄生项允许为零。刷新和切换设备后按设备读取；并发冲突时点击 baseline-reload。参数图每行的 baseline 是独立保存的设备值，A、B 取自实际辨识记录。', 'frontend/device-baseline.js')
+entry('fault-diagnosis', '对比视图底部的器件故障检测与健康参考对照',
       'fault-panel fault-choose fault-file fault-map fault-time fault-current fault-voltage fault-pwm fault-time_unit fault-current_unit fault-voltage_unit fault-run',
       'MOSFET 开路 短路 电感 电容 二极管 负载突变 故障定位 原因 异常起点 健康波形 fault detection short open healthy reference measured gate',
-      '先导入待测 CSV，在波形下方展开「器件故障检测」，选择同工况、同初态的健康参考 CSV。两份记录均应从启动开始，前五个开关周期应健康。'
+      '「器件故障检测」仅在右栏「波形与辨识结果对比」底部显示，需先导入待测 CSV。用户要求打开此栏时，切换到对比视图并展开 fault-panel；用户另外选择的健康参考 CSV 与当前导入的待测 CSV 配对。两份记录应具有相同工况、初态，均从启动开始，前五个开关周期应健康。'
       '分别核对时间、绕组电流、输出端电压、实际门极 PWM 四列及单位，点击「对比波形并检测故障」，即可查看异常起点和候选解释。'
       '可单独使用此功能。PANN 拟合误差和「需复核」评价只反映参数拟合。故障候选来自工况 C 的 PLECS 标定，依赖健康参考特征和异常后数据长度。'
       '正常负载改变也会引起波形变化；门极驱动丢失与栅源钳低等效时会同时列出。', 'frontend/fault-diagnosis.js')

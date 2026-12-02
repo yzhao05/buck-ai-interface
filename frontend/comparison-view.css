@@ -2,7 +2,7 @@
 .comparison-mode-box { display: inline-grid; place-items: center; position: relative; width: 28px; height: 28px; flex: none; margin: 0; border: 1px solid var(--line); border-radius: 8px; background: white; color: var(--teal); font-size: 19px; line-height: 1; }
 .comparison-mode-box select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
 .comparison-mode-box:focus-within { outline: 2px solid var(--teal); outline-offset: 2px; }
-#analysis-panel.comparing > :is(.metrics-grid,.waveform-card,.fault-card,.results-card) { display: none !important; }
+#analysis-panel.comparing > :is(.metrics-grid,.waveform-card,.results-card) { display: none !important; }
 .comparison-card { padding: 16px; margin-bottom: 14px; }
 .comparison-card h2 { font-size: 16px; margin: 0 0 14px; }
 .compare-selects { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }

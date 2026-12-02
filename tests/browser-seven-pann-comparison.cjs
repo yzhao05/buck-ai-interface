@@ -43,7 +43,14 @@ const {chromium} = require(require.resolve('playwright-core',{paths:[__dirname,p
     const reference = {L_uH:68,rL_ohm:0.22,Cw_pF:47,C_uF:330,rC_ohm:0.12,ESL_nH:22,Ron_ohm:0.065};
     for (const [name,value] of Object.entries(reference)) await page.locator('#baseline-fields [name="'+name+'"]').fill(String(value));
     await page.locator('#baseline-save').click();
-    await page.locator('#compare-method').selectOption('pann');
+    // Exercise the same command path used by DeepSeek, with the two real PANN jobs.
+    await page.evaluate(async()=>{
+      const scope=BuckDevices.current().scope, selection=BuckWorkspaceCommands.selection();
+      const answer=await BuckWorkspaceCommands.apply({type:'workspace_command',id:'pann-comparison',
+        steps:[{op:'compare',selection:'latest',method:'pann'}]},
+        {request_id:'pann-comparison',scope,comparison:selection});
+      if(!answer.includes('PANN_C_MeasuredGate_compact.csv')) throw Error(answer);
+    });
     await page.locator('#compare-plots:not([hidden])').waitFor();
     assert.deepEqual(await Promise.all(['a','b'].map(s=>page.locator('#compare-run-'+s).inputValue())),jobs);
     for (const [side,name] of [['a','B'],['b','C']]) {

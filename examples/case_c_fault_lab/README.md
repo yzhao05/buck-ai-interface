@@ -10,7 +10,7 @@
 python -m gzip -d samples/healthy_C.csv.gz samples/Run_1a95006e7b.csv.gz samples/Run_1f7974f0ac.csv.gz
 ```
 
-将解压的 `Run_*.csv` 上传到 Buck 网页，在「器件故障检测」中选择 `healthy_C.csv` 作为参考。确认两份记录都将四列映射为 `time`（s）、`iL`（A）、`vo`（V）、`pwm`（0/1），然后点「对比波形并检测故障」。
+将解压的 `Run_*.csv` 上传到 Buck 网页，将右栏切换到「波形与辨识结果对比」，在底部展开「器件故障检测」并选择 `healthy_C.csv` 作为参考。确认两份记录都将四列映射为 `time`（s）、`iL`（A）、`vo`（V）、`pwm`（0/1），然后点「对比波形并检测故障」。
 
 | 记录 | 模型操作 | 原始 CSV SHA-256 |
 |---|---|---|

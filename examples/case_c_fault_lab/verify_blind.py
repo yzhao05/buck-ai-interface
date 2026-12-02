@@ -143,7 +143,7 @@ def report(require_browser=False, browser_dir="browser"):
         lines.extend(legacy_summary(key, legacy_paths))
     lines += ["", "## 在网页复现", "",
               "1. 将上表任一故障 CSV 作为主波形上传。映射 time（s）、iL（A）、vo（V）、pwm（实际 T1 门极）。",
-              "2. 在波形结果中展开「器件故障检测」，选择[健康参考 CSV](reference/healthy_C.csv)，确认相同的四列映射。",
+              "2. 将右栏切换到「波形与辨识结果对比」，在底部展开「器件故障检测」，选择[健康参考 CSV](reference/healthy_C.csv)，确认相同的四列映射。",
               "3. 点击「对比波形并检测故障」，查看变化起点和全部候选。可先比较 MOSFET 主通道近开路与漏源近短路两行，再试健康和负载对照。", "",
               "## 解释范围", "",
               "两份记录应使用相同的电源、负载计划、控制器、初态和起始时刻，前五个开关周期应健康。100 kHz 时按 0.625 µs 分箱，"

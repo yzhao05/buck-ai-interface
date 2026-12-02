@@ -61,6 +61,7 @@ async function main() {
       await page.waitForFunction(expected => document.querySelector('#file-name').textContent === expected, name);
       await page.waitForSelector('#send-chat:not([disabled])');
       if (!ref) {
+        await page.locator('#comparison-mode').selectOption('compare');
         await page.locator('#fault-panel > summary').click();
         ref = await upload(page, '#fault-file', reference, true);
       }

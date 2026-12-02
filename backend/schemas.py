@@ -5,6 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from copy import deepcopy
 from .vision import ChatImage
 from .comparison import DeviceComparison
+from .workspace_commands import WorkspaceContext
 
 
 class StrictModel(BaseModel):
@@ -436,6 +437,7 @@ class ChatPdf(StrictModel):
 
 
 class ChatRequest(StrictModel):
+    workspace_context: WorkspaceContext | None = None
     device_workspace: str = Field(default='', max_length=100)
     device_comparison: DeviceComparison | None = None
     chat_model: Literal["deepseek", "gpt-6.1-terra"] = "deepseek"
@@ -480,6 +482,8 @@ class ChatRequest(StrictModel):
 
     @model_validator(mode="after")
     def truth_matches_result(self):
+        if self.workspace_context and (self.device_comparison or self.current_result_analysis or self.workspace_context.device != self.device_workspace):
+            raise ValueError("Workspace commands require a general chat in the selected device.")
         if self.device_comparison and (self.identification_enabled or self.current_result_analysis or self.ui_context
                 or self.dataset_id or self.result_id or self.saved_result or self.history or self.conversation_messages
                 or self.experiments or self.result_library or self.images or self.pdf or self.mapping

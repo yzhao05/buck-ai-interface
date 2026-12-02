@@ -10,6 +10,7 @@ document.addEventListener("DOMContentLoaded", () => {
     caption.append(BuckI18n.node(name), " (" + unit + ")");
     const field = document.createElement("input");
     field.name = keys[key] || key;
+    field.id = "baseline-"+field.name;
     field.type = "number"; field.step = "any"; field.min = "0"; field.required = true;
     label.append(caption, field); fields.append(label);
   }
@@ -18,8 +19,10 @@ document.addEventListener("DOMContentLoaded", () => {
   const deviceScope = () => activeConversation && archiveKey &&
     JSON.stringify([base, archiveKey, BuckDevices.current().id]);
   const endpoint = () => "/device-baseline?device=" + encodeURIComponent(BuckDevices.current().id);
-  let confirmed = null;
+  let confirmed = null, pending = Promise.resolve();
   window.BuckDeviceBaseline = {
+    ready: () => pending,
+    load: () => load(),
     value(key) { return scope && scope === deviceScope() ? confirmed?.[keys[key] || key] ?? null : null; }
   };
   function publish(parameters) {
@@ -30,9 +33,13 @@ document.addEventListener("DOMContentLoaded", () => {
     fields.disabled = !enabled;
     save.disabled = !enabled || !changed;
   }
-  async function load(force = false) {
+  function load(force = false) {
     const next = deviceScope();
-    if ($("comparison-mode").value !== "compare" || (!force && next === scope)) return;
+    if ($("comparison-mode").value !== "compare" || (!force && next === scope)) return pending;
+    pending = read(next);
+    return pending;
+  }
+  async function read(next) {
     scope = next;
     publish(null);
     const id = ++request;
@@ -56,8 +63,11 @@ document.addEventListener("DOMContentLoaded", () => {
   fields.addEventListener("input", () => {
     editor(true, true); ui(status, "基准有未保存的修改。");
   });
-  form.addEventListener("submit", async event => {
+  form.addEventListener("submit", event => {
     event.preventDefault();
+    pending = write();
+  });
+  async function write() {
     if (save.disabled || !scope || scope !== deviceScope()) return;
     for (const key of ["L_uH", "C_uF"]) {
       const field = form.elements.namedItem(key);
@@ -81,7 +91,7 @@ document.addEventListener("DOMContentLoaded", () => {
       editor(!conflict, true); reload.hidden = !conflict;
       ui(status, conflict ? "基准已在其他页面更新，请重新读取。" : "保存失败，请重试。");
     }
-  });
+  }
   reload.onclick = () => void load(true);
   $("comparison-mode").addEventListener("change", () => void load());
   document.addEventListener("buck-device-change", () => {

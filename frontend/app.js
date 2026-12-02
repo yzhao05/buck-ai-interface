@@ -30,6 +30,8 @@ const state = { dataset: null, csvFile: null, mapping: null, summary: null, resu
 const fmt = (value, digits = 4) => Number.isFinite(value) ? Number(value.toPrecision(digits)).toString() : "—";
 const tools = {search_conversation:"检索会话记录", read_conversation_message:"读取历史消息", get_waveform_summary:"读取波形统计", get_identification_result:"读取辨识结果", get_experiment_history:"读取实验历史", get_analysis_history:"读取历史分析", start_identification:"启动物理辨识", search_knowledge:"检索专业资料", list_knowledge:"浏览知识目录", read_knowledge:"读取知识全文", read_image_curve:"读取图片曲线"};
 tools.run_diagnostic_controls="运行参数与初值对照";
+tools.read_workspace_catalog="读取工作区记录";
+tools.operate_workspace="操作工作台";
 tools.read_experiment_results="读取所选历史辨识结果";
 Object.assign(tools,{get_diagnostic_evidence:'读取训练与残差证据',connect_plecs:'连接或唤醒 PLECS',
   open_plecs_model:'打开电路模型',search_plecs_models:'搜索电路模型文件夹',select_plecs_model:'选择实验电路',get_plecs_models:'读取电路参数和端口',configure_plecs_ports:'修改仿真输出通道',run_plecs_experiment:'运行 PLECS 对比实验',
@@ -1368,6 +1370,7 @@ async function sendMessage(value, {analysisRequest=false,deviceComparison=null,s
   }
   state.chatBusy = true;
   let finishPending;
+  let workspaceReply, workspaceContext;
   try {
     controls();
     $("conversation-panel").classList.remove("is-empty");
@@ -1378,6 +1381,8 @@ async function sendMessage(value, {analysisRequest=false,deviceComparison=null,s
     const previousHistory = currentOnly || deviceComparison ? [] : readConversation(activeConversation.id).messages.filter(m=>m.mode!=="请求未完成")
       .slice(-10).map(m=>({role:m.role,content:m.content.slice(0,8000),...(m.images?.length?{images:m.images}:{})}));
     const requestMessage=rememberMessage("user", displayText, analysisMeta ? {analysis_request:analysisMeta} : null,"",images);
+    if (!currentOnly && !deviceComparison) workspaceContext={request_id:requestMessage.id,
+      scope:BuckDevices.current().scope,comparison:BuckWorkspaceCommands.selection(),conversation:activeConversation.id};
     if(pdf)$("chat-pdf").value="";
     if (!deviceComparison) setChatImages([]);
     persistConversation();
@@ -1412,6 +1417,7 @@ async function sendMessage(value, {analysisRequest=false,deviceComparison=null,s
     const common={message:text,...($("chat-mode").value==="gpt-6.1-terra"?{chat_model:"gpt-6.1-terra"}:{}),reasoning_mode:$("reasoning-mode").value,language};
     const response = await window.BuckHarness.request(deviceComparison ? {...common,device_comparison:deviceComparison} :
       {...common,images,...(pdf ? {pdf} : {}),history:previousHistory,current_result_analysis:currentOnly,circuit_filename:$("controller-image-name").value,
+      workspace_context:workspaceContext ? BuckWorkspaceCommands.catalog(requestMessage.id) : undefined,
       ui_context:actionContext ? {request_id:actionContext.request_id,options:actionContext.options,pwm_source_setting:$('pwm-source').value,
         plecs_ports:actionContext.plecs ? plecsPortContext(actionContext.plecs) : null,
         mapping:state.dataset?mappingFromForm():null,columns:state.dataset?.columns||[],catalog:publicConfigurationCatalog(actionContext.catalog),
@@ -1447,6 +1453,10 @@ async function sendMessage(value, {analysisRequest=false,deviceComparison=null,s
       article.dataset.messageId=failedReply.id;
       window.alert(response.provider_error);
       if (response.job_id) { BuckDevices.jobStarted(response.job_id); invalidateResult(); void watchJob(response.job_id); }
+      return;
+    }
+    if (response.ui_action?.type==="workspace_command" && workspaceContext) {
+      workspaceReply=response;
       return;
     }
     if (response.ui_action) {
@@ -1485,6 +1495,19 @@ async function sendMessage(value, {analysisRequest=false,deviceComparison=null,s
     finishPending?.();
     state.chatBusy = false;
     controls();
+    if (workspaceReply) {
+      let answer;
+      try {answer=await BuckWorkspaceCommands.apply(workspaceReply.ui_action,workspaceContext);}
+      catch(error){answer=tr("操作未完成。")+" "+error.message;}
+      window.BuckHarness.showOutcome(answer,"界面处理结果");
+      if (workspaceContext.conversation===activeConversation?.id) {
+        const metadata={...workspaceReply,answer,ui_action_status:answer,request_message_id:workspaceContext.request_id};
+        const article=message("assistant",answer,workspaceReply.mode==="deepseek"?"DeepSeek":"GPT-6.1 Terra");
+        decorateResponse(article,metadata);
+        BuckWorkspaceCommands.continuation(article,workspaceContext);
+        article.dataset.messageId=rememberMessage("assistant",answer,metadata,workspaceReply.mode).id;
+      }
+    }
     $("chat-messages").scrollTop = $("chat-messages").scrollHeight;
     startQueuedIdentificationPlan();
   }
