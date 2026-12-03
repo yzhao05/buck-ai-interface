@@ -79,7 +79,7 @@ window.BuckDevices = (() => {
   async function loadFile(id) {
     const w=waveById(id);
     if (state.csvFile && state.dataset?.sha256===w.sha256) return state.csvFile;
-    return historicalCsvFile({...w,prefix:conversationPrefix});
+    return historicalCsvFile({...w,prefix:conversationPrefix,scope:current().scope});
   }
   async function loadWave(id) {
     const w=waveById(id), scope=current().scope;
@@ -93,6 +93,7 @@ window.BuckDevices = (() => {
       const form=new FormData();
       form.append("file",file,w.filename);form.append("mapping",JSON.stringify(w.mapping));
       summary=await api("/api/comparisons/waveform",{method:"POST",body:form,timeout:CSV_TIMEOUT_MS});
+      if (current().scope!==scope) throw new Error(tr("所选波形已不可用，请重新选择。"));
     }
     return {...w,file,summary,chart:summary.chart};
   }
@@ -188,17 +189,5 @@ window.BuckDevices = (() => {
       }
     });
   }
-  function fileLabel(record,file) {
-    const wave=recordsFor(record).filter(w=>w.device===selected() && w.sha256===file.sha256).sort((a,b)=>b.created-a.created)[0];
-    return wave?.filename || file.filename;
-  }
-  function ownsFile(record,sha) {
-    const rows=recordsFor(record).filter(w=>w.sha256===sha);
-    const attachment=record.attachment;
-    if (!attachment?.deviceSource && attachment?.dataset?.sha256===sha &&
-        (attachment.csvEpoch || 0)===(record.file_epoch || 0) && (attachment.device || "")===selected()) return true;
-    if (attachment?.dataset?.sha256===sha && !rows.length) return false;
-    return rows.length ? rows.some(w=>w.device===selected()) : !selected();
-  }
-  return {bind,refresh,current,listWaves,listRuns,loadWave,loadFile,mergeCatalog,rememberWave,jobStarted,ownsRun,ownsFile,fileLabel,mapKey};
+  return {bind,refresh,current,listWaves,listRuns,loadWave,loadFile,mergeCatalog,rememberWave,jobStarted,ownsRun,mapKey};
 })();

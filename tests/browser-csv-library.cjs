@@ -28,13 +28,15 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   await ready();
   await upload('second.csv',raw.replaceAll('12.', '12.1'));
   const secondSha=await page.evaluate(()=>state.dataset.sha256);assert.notEqual(secondSha,source.sha);
+  await upload('first.csv',raw.replaceAll('12.', '12.2'));
+  const variantSha=await page.evaluate(()=>state.dataset.sha256);
   // The unfitted second upload is no longer the active attachment either.
   await upload('first.csv',raw);
   await page.locator('#sync-now').click();await ready();
   await page.locator('#new-chat').click();await ready();
   const destination=await page.evaluate(()=>activeConversation.id);
-  await openMenu();assert.equal(await page.locator('.csv-library-item').count(),2,'Include replaced files in a conversation');
-  const first=()=>page.locator(`.csv-library-item[data-conversation-id="${source.id}"][data-sha256="${source.sha}"]`);
+  await openMenu();assert.equal(await page.locator('.csv-library-item').count(),3,'Include replaced files and distinct same-name uploads');
+  const first=()=>page.locator(`.csv-library-item[data-sha256="${source.sha}"]`);
   await first().click();await ready();
   assert.equal(await page.evaluate(()=>activeConversation.id),destination,'Load into current chat without switching');
   assert.equal(await page.locator('#file-name').textContent(),'first.csv');
@@ -45,11 +47,20 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   await page.evaluate(async source=>{clearTimeout(archiveTimer);archiveApplying=true;await BuckAttachments.remove(source.prefix+source.id);},source);
   await page.route('**/api/archive/csv-inventory', route=>route.abort());
   await openMenu();
-  assert.equal(await page.locator(`.csv-library-item[data-conversation-id="${source.id}"]`).count(),2,
-    'An unavailable archive listing must retain both uploads, including the one without a fit');
+  assert.equal(await page.locator('.csv-library-item').count(),3,'Unique uploads survive an unavailable archive index');
+  assert.equal(await first().count(),1,'The same CSV is only listed once across conversations');
   await closeMenu();
   await page.unroute('**/api/archive/csv-inventory');
   await openMenu();assert.equal(await page.locator('.csv-library-item').count(),3);
+  assert.equal(await page.locator('.csv-library-item strong').filter({hasText:'first.csv'}).count(),2);
+  assert.match(await page.locator(`.csv-library-item[data-sha256="${variantSha}"] small`).innerText(),new RegExp(variantSha.slice(0,8)));
+  // A stale preferred source must not shadow the valid identical copy.
+  assert.equal(await first().getAttribute('data-conversation-id'),destination);
+  const lookup='**/api/archive/conversations/'+destination+'?verify=false';
+  await page.route(lookup,route=>route.fulfill({json:{deleted:true}}),{times:1});
+  const recovered=page.waitForResponse(r=>r.url().includes('/'+source.id+'/files/'+source.sha));
+  await first().click();await recovered;await ready();
+  await openMenu();
   const second=()=>page.locator(`.csv-library-item[data-conversation-id="${source.id}"][data-sha256="${secondSha}"]`);
   await second().click();await ready();
   assert.equal(await page.locator('#file-name').textContent(),'second.csv','Remote-only history restores into current chat');
@@ -66,7 +77,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   // A deletion after listing must not resurrect a source CSV or replace the
   // valid current file. It must disappear from the next menu refresh.
   await page.evaluate(id=>archiveRequest(`/conversations/${id}`,{method:'DELETE'}),source.id);
-  await first().click();await ready();
+  await page.locator(`.csv-library-item[data-sha256="${variantSha}"]`).click();await ready();
   assert.equal(await page.locator('#file-name').textContent(),'second.csv');
   assert((await page.locator('#notice-text').textContent()).includes('deleted'));
   await openMenu();assert.equal(await page.locator(`.csv-library-item[data-conversation-id="${source.id}"]`).count(),0);await closeMenu();

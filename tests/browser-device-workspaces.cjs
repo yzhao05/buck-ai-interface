@@ -74,7 +74,21 @@ function sample(name,offset) {
     const previousEntry=await page.evaluate(async()=>(await historicalCsvEntries()).entries[0]);
     assert.deepEqual(await names(),["a-first.csv","a-second.csv"]);
     await page.evaluate(()=>saveIdentificationPlan({version:2,parser:"deepseek",status:"paused",methods:["weighted_integral","pann"],done:[],changes:{},filename:"a-second.csv"}));
+    // The first waveform needs a backend preview. Finish it after switching away.
+    const previewUrl="**/api/comparisons/waveform";
+    let requestArrived,releasePreview;
+    const pendingRequest=new Promise(resolve=>{requestArrived=resolve;});
+    const canFinish=new Promise(resolve=>{releasePreview=resolve;});
+    await page.route(previewUrl,async route=>{requestArrived();await canFinish;await route.continue();});
+    const latePreview=page.evaluate(async()=>{
+      const wave=BuckDevices.listWaves().find(w=>w.filename==="a-first.csv");
+      try {await BuckDevices.loadWave(wave.id);return "loaded";} catch(error){return error.message;}
+    });
+    await pendingRequest;
     await choose("B"); assert.deepEqual(await names(),[]);
+    releasePreview();
+    assert.match(await latePreview,/所选波形已不可用|waveform is no longer available/i);
+    await page.unroute(previewUrl);
     assert.equal(await page.evaluate(async entry=>{
       try {await historicalCsvFile(entry);return false;} catch {return true;}
     },previousEntry),true,"A retained menu selection must expire after switching devices");
@@ -120,6 +134,7 @@ function sample(name,offset) {
     await page.locator("#csv-file").setInputFiles(sample("unmapped-A.csv",5));
     await page.waitForFunction(()=>state.dataset?.filename==="unmapped-A.csv" && !historyLocked());
     assert.equal(await page.evaluate(()=>state.mapping),null);
+    assert.equal(await page.evaluate(async()=>(await historicalCsvEntries()).entries.some(f=>f.filename==="unmapped-A.csv")),true);
     await choose("");
     assert.equal(await page.evaluate(async()=>(await historicalCsvEntries()).entries.some(f=>f.filename==="unmapped-A.csv")),false);
     console.log("PASS: device switching, private cross-chat history, no cross-chat CSV copies, clear isolation and reload.");
