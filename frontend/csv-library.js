@@ -82,7 +82,7 @@ async function historicalCsvEntries({includeRemote=true}={}) {
 async function toggleCsvLibrary() {
   if (!$("csv-library-menu").hidden) { closeCsvLibrary(); return; }
   if (historyLocked() || !activeConversation) return;
-  const generation = ++csvLibraryGeneration, prefix = conversationPrefix;
+  const generation = ++csvLibraryGeneration, prefix = conversationPrefix, batch=taskBatch;
   $("csv-library-menu").hidden = false;
   $("toggle-csv-library").setAttribute("aria-expanded", "true");
   $("csv-library-list").replaceChildren();
@@ -110,7 +110,7 @@ async function toggleCsvLibrary() {
       ? "部分历史文件暂时无法查询，已显示可找到的 CSV；请检查连接后重试。"
       : entries.length ? "当前设备中，内容相同的 CSV 只显示一次。" : "暂无历史 CSV，上传后会自动加入此列表。");
   } catch { if (generation===csvLibraryGeneration) ui($("csv-library-status"), "历史 CSV 列表读取失败，请稍后重试。"); }
-  finally { state.busy=false;controls(); }
+  finally { if(batch===taskBatch){state.busy=false;controls();} }
 }
 async function historicalCsvFile(entry,signal) {
   const sources=[entry,...(entry.alternatives || [])];

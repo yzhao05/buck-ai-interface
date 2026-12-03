@@ -70,7 +70,7 @@ const { chromium } = require('../.tmp/browser/node_modules/playwright-core');
     await page.locator('#chat-input').fill('stop timing');
     await page.locator('#send-chat').click();
     await page.waitForFunction(()=>state.agentTask==='timed-task-2');
-    await page.getByRole('button',{name:'Terminate task',exact:true}).click();
+    await page.getByRole('button',{name:'Stop Agent task',exact:true}).click();
     // The event stream is still pending. The acknowledgement must unblock send.
     await ready();
     assert.match(await row.innerText(),/^Wait time:/);
@@ -110,7 +110,7 @@ const { chromium } = require('../.tmp/browser/node_modules/playwright-core');
     await page.locator('#chat-input').fill('finish before termination acknowledgement');
     await page.locator('#send-chat').click();
     await page.waitForFunction(()=>Boolean(state.agentTask));
-    await page.getByRole('button',{name:'终止任务',exact:true}).click();
+    await page.getByRole('button',{name:'终止 Agent 任务',exact:true}).click();
     await ready();
     assert.equal(await page.locator('#chat-messages .assistant .message-content').last().innerText(),'Done');
     assert.equal(await page.locator('#agent-status').textContent(),'任务已完成');

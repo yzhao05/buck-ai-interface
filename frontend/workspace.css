@@ -174,6 +174,8 @@ html[lang="en"] .result-actions { flex-wrap: wrap; }
 .main-panel .metric .metric-symbol { display: none; }
 .main-panel .metric strong { margin: 6px 0 0; font-size: clamp(18px, 1.5vw, 24px); line-height: 1.2; }
 .main-panel #stat-points:empty { display: none; }
+.wave-review-heading { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+#wave-review-actions { padding: 0 16px 10px; }
 .main-panel .card-heading { padding: 18px 16px 12px; }
 .main-panel .chart-legend { padding: 7px 16px 10px; }
 .main-panel .right-legend { display: none; }

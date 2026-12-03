@@ -170,7 +170,7 @@ def test_long_job_survives_ttl_and_result_retention_restarts(client, monkeypatch
             raise ValueError("test training failure")
         return {"completed_epochs": 200}
 
-    monkeypatch.setattr(main, "identify", long_fit)
+    monkeypatch.setattr(main.Worker, "run", long_fit)
     monkeypatch.setattr(main, "pool", SimpleNamespace(submit=lambda task: task()))
     job_id = client.post("/api/identify", json={"dataset_id":dataset_id,"mapping":data["suggested_mapping"],
                                                "options":{"method":"weighted_integral"}}).json()["job_id"]
@@ -216,3 +216,28 @@ def test_non_execution_requests_never_queue_identification(client, monkeypatch, 
     assert response.status_code == 200
     assert response.json()["job_id"] is None
     assert response.json()["error_code"] == "missing_api_key"
+
+
+@pytest.mark.parametrize("quiet_tail,gate,expected", [(True, True, True), (True, False, True), (False, True, False)])
+def test_waveform_review_before_fit(client, monkeypatch, quiet_tail, gate, expected):
+    import json
+    from test_agent_knowledge import fake_provider
+    provider = fake_provider(monkeypatch, [{"role": "assistant", "content": "Waveform reviewed."}])
+    rows = ["time,iL,vo" + (",pwm" if gate else "")]
+    for i in range(200):
+        current = 1e-5 if quiet_tail and i >= 100 else 1 + (i % 4)
+        rows.append(f"{i * 1e-6},{current},{12 - 0.001*i}" + (f",{i % 2}" if gate else ""))
+    data = client.post("/api/datasets", files={"file": ("sample.csv", "\n".join(rows))}).json()
+    request = {"waveform_review": True, "message": "Check this waveform", "dataset_id": data["dataset_id"],
+               "mapping": data["suggested_mapping"]}
+    reply = client.post("/api/chat", json=request).json()
+    assert reply["waveform_review"] == {"sha256": data["sha256"], "needs_review": expected}
+    evidence = json.loads(provider[0]["messages"][1]["content"].split("：", 1)[1])["measured_record"]
+    assert "chart" not in evidence
+    if quiet_tail:
+        tail = evidence["waveform_screen"]["current_tail"]
+        assert tail["time_fraction"] == pytest.approx(99/199)
+        assert tail.get("gate_transitions") == (99 if gate else None)
+    assert {t["function"]["name"] for t in provider[0]["tools"]} == {"search_knowledge","list_knowledge","read_knowledge","flag_waveform_issue"}
+    assert not reply.get("job_id")
+    assert client.post("/api/chat", json={**request, "identification_enabled": True}).status_code == 422

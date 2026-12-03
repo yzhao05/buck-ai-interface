@@ -151,6 +151,7 @@ async function continueIdentificationPlan(){
     saveIdentificationPlan(plan);renderIdentificationPlan();return;
   }
   const owner=identificationPlanKey();
+  const batch=taskBatch;
   state.planRunning=true;plan.status='running';plan.note="正在检查 CSV 与实验条件…";
   try{
     saveIdentificationPlan(plan);controls();
@@ -165,6 +166,7 @@ async function continueIdentificationPlan(){
       if(!validConfigurationChanges(c)||plan.assets?.result_id||Object.keys(plan.analysis||{}).length)throw new Error('配置操作格式无效。');
       const context={fingerprint:configurationFingerprint()};
       context.catalog=await configurationCatalog({includeRemote:Boolean(plan.filename||plan.assets?.csv_id)});
+      batch.controller.signal.throwIfAborted();
       addLocalCsvSelections(context.catalog,plan);
       const action={...plan,assets:{...plan.assets}};
       if(plan.filename&&!action.assets.csv_id&&state.dataset?.filename.toLowerCase()!==plan.filename.toLowerCase()){
@@ -177,6 +179,7 @@ async function continueIdentificationPlan(){
       if(plan.filename&&action.assets.csv_id&&context.catalog.get(action.assets.csv_id)?.name.toLowerCase()!==plan.filename.toLowerCase())throw new Error('文件名与所选 CSV 不一致，请重新选择。');
       if(!state.dataset&&!action.assets.csv_id){toggleSection('toggle-import','import-content','导入波形',true);throw new Error('请先上传 CSV；本次未启动实验。');}
       const staged=await prepareConfigurationExtras(action,context);
+      batch.controller.signal.throwIfAborted();
       await applyConfigurationExtras(action,staged);
       applyConfigurationChanges(c,{resetConfirmation:Boolean(staged.dataset||staged.mappingChanged||staged.imageChanged)});controls();persistConversation();
       plan.settingsApplied=true;
@@ -264,6 +267,7 @@ async function continueIdentificationPlan(){
     message('assistant',text,'任务状态');rememberMessage('assistant',text,null,'任务状态');
   }}
   finally{
+    if(batch!==taskBatch)return;
     state.planRunning=false;
     try{saveIdentificationPlan(plan);}catch(error){
       if(!['complete','cancelled'].includes(plan.status))plan.status='paused';

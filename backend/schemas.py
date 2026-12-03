@@ -439,6 +439,7 @@ class ChatPdf(StrictModel):
 class ChatRequest(StrictModel):
     workspace_context: WorkspaceContext | None = None
     device_workspace: str = Field(default='', max_length=100)
+    waveform_review: bool = False
     maintenance_guide: Literal["no_csv", "csv_loaded", "pwm_mapped"] | None = None
     device_comparison: DeviceComparison | None = None
     chat_model: Literal["deepseek", "gpt-6.1-terra"] = "deepseek"
@@ -483,6 +484,11 @@ class ChatRequest(StrictModel):
 
     @model_validator(mode="after")
     def truth_matches_result(self):
+        if self.waveform_review and (not self.dataset_id or not self.mapping or self.device_comparison or self.maintenance_guide
+                or self.current_result_analysis or self.workspace_context or self.ui_context or self.identification_enabled
+                or self.saved_result or self.result_id or self.history or self.conversation_messages or self.experiments
+                or self.result_library or self.images or self.pdf or self.analysis_history or self.enable_diagnostic_controls):
+            raise ValueError("Waveform review requires the current dataset and mapping in a read-only request.")
         if self.maintenance_guide and (self.device_comparison or self.workspace_context or self.ui_context or self.current_result_analysis
                 or self.identification_enabled or self.enable_diagnostic_controls or self.dataset_id or self.result_id or self.saved_result
                 or self.mapping or self.ground_truth or self.diagnostic_reference or self.images or self.pdf or self.history

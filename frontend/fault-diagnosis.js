@@ -112,7 +112,7 @@ const BuckFault = (() => {
   }
   async function upload(file) {
     if (!file || historyLocked() || working) return;
-    const owner = currentScope();
+    const owner = currentScope(), batch=taskBatch;
     state.busy = working = true;
     clearResult();
     message = "正在读取健康参考波形…";
@@ -124,18 +124,19 @@ const BuckFault = (() => {
       reference = data;
       showMapping(data); message = "";
     } catch (error) {
-      if (owner === currentScope()) { clearReference(); message = error.message; }
+      if (batch===taskBatch && owner === currentScope()) { clearReference(); message = error.message; }
     } finally {
-      state.busy = working = false; controls();
+      if(batch===taskBatch){state.busy = working = false; controls();}
     }
   }
   async function diagnose() {
     if (field("run").disabled) return;
-    const owner = currentScope(), target = currentSubject(), ref = reference;
+    const owner = currentScope(), target = currentSubject(), ref = reference, batch=taskBatch;
     clearResult(); state.busy = working = true;
     message = "正在比较电流、电压与门极波形…"; controls();
     try {
       await ensureDatasetAvailable();
+      batch.controller.signal.throwIfAborted();
       if (owner !== currentScope() || target !== currentSubject() || ref !== reference) return;
       const result = await api("/api/fault-diagnosis", {method:"POST", body:{
         dataset_id:state.dataset.dataset_id, mapping:state.mapping,
@@ -147,15 +148,16 @@ const BuckFault = (() => {
       }
       outcome=result; message=""; render();
     } catch (error) {
-      if (owner === currentScope() && target === currentSubject()) {
+      if (batch===taskBatch && owner === currentScope() && target === currentSubject()) {
         if (error.status === 404) { clearReference(); message = "波形缓存已过期，请重新选择健康参考 CSV。"; }
         else message = error.message;
       }
     } finally {
-      state.busy = working = false; controls();
+      if(batch===taskBatch){state.busy = working = false; controls();}
     }
   }
   function bind() {
+    document.addEventListener("buck-stop-tasks",()=>{if(working){working=false;message="当前任务已停止。";}});
     field("choose").onclick = () => field("file").click();
     field("file").onchange = event => {
       const file=event.target.files[0]; event.target.value=""; void upload(file);

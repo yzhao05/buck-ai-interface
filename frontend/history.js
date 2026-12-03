@@ -44,8 +44,10 @@ async function archiveCurrentCsv(file = null, signal) {
 }
 async function ensureDatasetAvailable() {
   if (!state.dataset) return;
+  const batch=taskBatch;
   const previous=state.dataset, scope=BuckDevices.current().scope, epoch=activeConversation.file_epoch || 0;
   const checkContext=()=>{
+    batch.controller.signal.throwIfAborted();
     if (scope!==BuckDevices.current().scope || previous!==state.dataset || epoch!==(activeConversation.file_epoch || 0))
       throw new Error("会话、数据或设置已变化，本次操作未应用。请按当前界面重新发送指令。");
   };
@@ -243,6 +245,7 @@ function resetExperiment() {
   setIdentificationOpen(false);
 }
 async function restoreAttachment(attachment) {
+  const batch=taskBatch;
   if (!attachment?.dataset) return;
   if ((attachment.device || "") !== BuckDevices.current().id) {pendingAttachment=null;return;}
   if (!state.connected) { ui($("chat-context"),"历史 CSV 需重新关联"); return; }
@@ -251,7 +254,8 @@ async function restoreAttachment(attachment) {
     state.dataset=attachment.dataset;
     state.deviceWaveSource=attachment.deviceSource || null;
     await ensureDatasetAvailable();
-    await archiveCurrentCsv();
+    await archiveCurrentCsv(null,batch.controller.signal);
+    batch.controller.signal.throwIfAborted();
     fillMappings(state.dataset);
     const mapping=attachment.mappingDraft || attachment.mapping;
     if (mapping) {
@@ -271,6 +275,7 @@ async function restoreAttachment(attachment) {
     let resumed=false;
     try { resumed=await resumeActiveJob(); }
     catch { /* A saved job ID still allows polling while the recovery endpoint is unavailable. */ }
+    if(batch!==taskBatch)return;
     if (!resumed && attachment.jobId) {
       void watchJob(attachment.jobId);
     } else if (!resumed && jobId && attachment.mapping) {
@@ -283,11 +288,12 @@ async function restoreAttachment(attachment) {
       } catch { /* CSV can remain usable after a result expires. */ }
     }
   } catch (error) {
+    if(batch!==taskBatch)return;
     resetExperiment();
     pendingAttachment=attachment;
     ui($("chat-context"),"历史 CSV 需重新关联");
     notice(error.status === 404 ? "历史对话已恢复；CSV 尚未恢复，请重试同步或重新上传原文件。" : error.message);
-  } finally { state.busy=false; persistConversation(); controls(); }
+  } finally { if(batch===taskBatch){state.busy=false; persistConversation(); controls();} }
 }
 async function deleteConversation() {
   if (historyLocked() || !activeConversation) return;

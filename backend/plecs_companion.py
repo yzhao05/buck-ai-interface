@@ -12,6 +12,7 @@ import json
 import os
 import re
 import time
+import threading
 from urllib.parse import urlparse
 import httpx
 from .connector_http import bridge_post
@@ -53,7 +54,7 @@ def save_receipt(path, data):
     temporary.replace(path)
 
 
-def perform_job(owner, cache, job):
+def perform_job(owner, cache, job, stopped=None):
     receipt = receipt_path(cache,job['id'])
     if receipt.exists():
         saved = json.loads(receipt.read_text(encoding='utf-8'))
@@ -66,7 +67,7 @@ def perform_job(owner, cache, job):
             plecs_local.configure(owner,config['executable'],config['model_directory'])
         if job['deadline'] < time.time():
             raise ValueError('Job expired before execution')
-        result = execute(owner,payload)
+        result = execute(owner,payload,stopped) if stopped is not None else execute(owner,payload)
     except Exception as exc:
         result = {'status':'failed','error':str(exc)}
     # The delivery state and result are one atomic record. After a process
@@ -139,7 +140,9 @@ def main():
                     pending[1].result()  # persisted before the future completes
                     pending = None
                 flush_receipts(client,cache,pending[0] if pending else None)
-                data = bridge_post(client, '/api/bridge/heartbeat' if pending else '/api/bridge/claim')
+                data = bridge_post(client, '/api/bridge/heartbeat?job_id='+pending[0] if pending else '/api/bridge/claim')
+                if pending and data.get('cancelled'):
+                    pending[2].set()
                 if (pending and data.get('status') != 'online') or (not pending and 'job' not in data):
                     raise SystemExit('Unexpected bridge reply. Check the backend app URL and deployed Buck Lab version.')
                 if not online:
@@ -147,7 +150,8 @@ def main():
                     online = True
                 job = data.get('job')
                 if job:
-                    pending = (job['id'], executor.submit(perform_job,args.owner,cache,job))
+                    stopped = threading.Event()
+                    pending = (job['id'], executor.submit(perform_job,args.owner,cache,job,stopped), stopped)
             except httpx.HTTPError as exc:
                 online = False
                 if isinstance(exc, httpx.HTTPStatusError):

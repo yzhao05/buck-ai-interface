@@ -4,7 +4,7 @@ window.BuckWorkspaceCommands = (() => {
   const native = new Set(("csv-file dropzone fault-file fault-choose chat-pdf-file chat-image-file manual-file circuit-file upload-circuit circuit-upload-edit choose-diagnostic-reference diagnostic-reference-file copy-sync-code source-link confirm-report-files").split(" "));
   const privateFields = new Set(("api-url access-token sync-code plecs-executable plecs-model-directory forget-access-token bridge-pair settings-form").split(" "));
   const confirmed = new Set(("compare-healthy-reference controller-confirmed diagnostic-reference-confirm plecs-binding-confirmed plecs-binding-same clear-data delete-chat").split(" "));
-  const dedicated = new Set(("identify plan-continue send-chat chat-input agent-steer agent-cancel").split(" "));
+  const dedicated = new Set(("identify plan-continue send-chat chat-input agent-steer agent-cancel stop-current-tasks").split(" "));
   const fileButtons = {"csv-file":"dropzone","fault-file":"fault-choose","circuit-file":"upload-circuit","diagnostic-reference-file":"choose-diagnostic-reference",
     "chat-pdf-file":"chat-attachment-choice","chat-image-file":"chat-attachment-choice","manual-file":"chat-attachment-choice"};
   function catalog(id) {

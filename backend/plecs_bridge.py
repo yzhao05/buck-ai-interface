@@ -50,6 +50,16 @@ class InvalidCredential(ValueError):
     pass
 
 
+def cancel_work(owner):
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        claimed = db.execute("SELECT COUNT(*) FROM work WHERE owner=? AND state IN ('running','uncertain')",
+                             (owner,)).fetchone()[0]
+        db.execute("UPDATE work SET state='cancelled' WHERE owner=? AND state IN ('queued','running','uncertain')",
+                   (owner,))
+    return claimed
+
+
 # Wire values also used by companions talking to older Buck Lab deployments.
 RESULT_TOO_LARGE = 'Bridge result exceeds 8 MiB'
 UNKNOWN_JOB = 'Unknown bridge job'
@@ -66,10 +76,14 @@ def authorized_write(db, owner, token):
         raise InvalidCredential('Invalid bridge credential')
 
 
-def heartbeat(owner, token):
+def heartbeat(owner, token, identifier=None):
     with database() as db:
         authorized_write(db,owner,token)
         db.execute('UPDATE peers SET seen=? WHERE owner=?',(time.time(),owner))
+        if identifier:
+            row = db.execute('SELECT state FROM work WHERE owner=? AND id=?', (owner,identifier)).fetchone()
+            if row and row['state'] == 'cancelled':
+                return {'status':'online','cancelled':True}
     return {'status':'online'}
 
 

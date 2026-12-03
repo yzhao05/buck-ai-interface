@@ -81,7 +81,7 @@ def arrays(raw, channels):
     return t, y
 
 
-def experiment(arguments, owner, result_id=None, *, include_profile=False):
+def experiment(arguments, owner, result_id=None, *, include_profile=False, stopped=None):
     allowed = {'model', 'parameter', 'values', 'hypothesis', 'expected_observation'}
     if not isinstance(arguments, dict) or set(arguments)-{'output_points'} != allowed:
         raise ValueError('实验需要 model、parameter、values、hypothesis、expected_observation')
@@ -149,11 +149,15 @@ def experiment(arguments, owner, result_id=None, *, include_profile=False):
         cases = []
         baseline = None
         for i, value in enumerate([None, *values]):
+            if stopped is not None and stopped.is_set():
+                return {'status':'cancelled'}
             if time.monotonic()>deadline:
                 raise ValueError('PLECS execution time budget reached')
             if value is not None:
                 client.plecs.set(component, parameter['field'], str(value))
             t, y = arrays(client.plecs.simulate(name, options), len(p['signals']))
+            if stopped is not None and stopped.is_set():
+                return {'status':'cancelled'}
             signals = p['signals'] or [f'output_{j+1}' for j in range(y.shape[1])]
             if baseline is None:
                 baseline = (t, y)

@@ -169,3 +169,12 @@ def cancel(owner,identifier):
             return {'status':'cancelled'}
         task.cancel()
     return {'status':row['state']}
+
+
+def stop_active(owner):
+    with database() as db:
+        ids = [row['id'] for row in db.execute(
+            "SELECT id FROM tasks WHERE owner=? AND state IN ('running','terminating')", (owner,))]
+    for identifier in ids:
+        cancel(owner, identifier)
+    return [running[i] for i in ids if i in running]

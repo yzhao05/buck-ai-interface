@@ -763,7 +763,8 @@ def start(raw, filename, owner):
                 job["result"] = await process(raw, filename, progress)
             job["status"] = "completed"
         except asyncio.CancelledError:
-            job.update(status="failed", error="后台任务已中断，请重新上传 PDF。")
+            if job["status"] != "cancelled":
+                job.update(status="failed", error="后台任务已中断，请重新上传 PDF。")
             raise
         except Exception as exc:
             job.update(
@@ -771,7 +772,8 @@ def start(raw, filename, owner):
                 error=exc.detail if isinstance(exc, HTTPException) else "手册导入未完成，请重试。",
             )
         finally:
-            _active.pop(digest, None)
+            if _active.get(digest) == token:
+                _active.pop(digest, None)
             job["finished"] = time.monotonic()
             job.pop("task", None)
 
@@ -781,9 +783,28 @@ def start(raw, filename, owner):
 
 def job_status(token, owner):
     job = _jobs.get(token)
+    if job and owner in job.get("stopped_owners", ()) and owner not in job["owners"]:
+        return {"status": "cancelled", "steps": []}
     if not job or owner not in job["owners"]:
         raise HTTPException(404, "导入记录已过期，请重新选择 PDF。")
     return {k: job[k] for k in ("status", "page", "steps", "result", "error") if k in job}
+
+
+def stop_active(owner):
+    tasks = []
+    for digest, token in list(_active.items()):
+        job = _jobs[token]
+        if owner not in job["owners"]:
+            continue
+        job["owners"].remove(owner)
+        job.setdefault("stopped_owners", set()).add(owner)
+        if not job["owners"]:
+            _active.pop(digest)
+            job.update(status="cancelled", finished=time.monotonic())
+            task = job.pop("task")
+            task.cancel()
+            tasks.append(task)
+    return tasks
 
 
 def corpus():

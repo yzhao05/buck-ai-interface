@@ -23,12 +23,14 @@ let base = savedValue("buck-api-url") || config.apiBaseUrl || (local ? location.
 let accessToken = savedToken(base);
 let gzipCsvBackend = null;
 let sessionId = crypto.randomUUID();
+let taskBatch = {id:crypto.randomUUID(), controller:new AbortController()};
+const pendingStops = new Map();
 const state = { dataset: null, csvFile: null, mapping: null, summary: null, result: null, resultId: null, savedRun: null,
   truthDraft: {l:"",c:""}, truthComparison: null, truthError: "",
   history: [], connected: false, busy: false, chatBusy: false, syncBusy: false, job: null, chart: null, zoom: null,
   identificationOpen: false, waveformOpen: false };
 const fmt = (value, digits = 4) => Number.isFinite(value) ? Number(value.toPrecision(digits)).toString() : "—";
-const tools = {search_conversation:"检索会话记录", read_conversation_message:"读取历史消息", get_waveform_summary:"读取波形统计", get_identification_result:"读取辨识结果", get_experiment_history:"读取实验历史", get_analysis_history:"读取历史分析", start_identification:"启动物理辨识", search_knowledge:"检索专业资料", list_knowledge:"浏览知识目录", read_knowledge:"读取知识全文", read_image_curve:"读取图片曲线"};
+const tools = {search_conversation:"检索会话记录", read_conversation_message:"读取历史消息", get_waveform_summary:"读取波形统计", flag_waveform_issue:"标记波形待排查", get_identification_result:"读取辨识结果", get_experiment_history:"读取实验历史", get_analysis_history:"读取历史分析", start_identification:"启动物理辨识", search_knowledge:"检索专业资料", list_knowledge:"浏览知识目录", read_knowledge:"读取知识全文", read_image_curve:"读取图片曲线"};
 tools.run_diagnostic_controls="运行参数与初值对照";
 tools.read_workspace_catalog="读取工作区记录";
 tools.operate_workspace="操作工作台";
@@ -157,7 +159,7 @@ function startCsvDeadline() {
   const controller = new AbortController();
   const {signal} = controller;
   const timer = setTimeout(() => controller.abort(new Error("导入已达到 2 分钟上限。")), CSV_TIMEOUT_MS);
-  return {signal, timer};
+  return {signal:AbortSignal.any([signal, taskBatch.controller.signal]), timer};
 }
 
 // IndexedDB and file reads may outlive the import. Release the UI at the deadline.
@@ -184,11 +186,17 @@ async function prepareCsvTransfer(form, signal) {
   }
   return transfer;
 }
-async function api(path, {method = "GET", body, signal, timeout, asBlob = false, archiveCode = "", archiveProtocol = "", owner = sessionId} = {}) {
+async function api(path, {method = "GET", body, signal, timeout, asBlob = false, archiveCode = "", archiveProtocol = "", owner = sessionId, batch = taskBatch} = {}) {
   if (!base) throw new Error("请在连接设置中填写魔搭创空间的应用地址，或启动本地后端。");
   const route = path.split(/[?#]/, 1)[0];
   const csvPost = method === "POST" && ["/api/datasets", "/api/analyze"].includes(route);
   if (timeout === undefined && !signal) timeout = csvPost ? CSV_TIMEOUT_MS : 90000;
+  if (route !== "/api/tasks/stop") {
+    signal = signal ? AbortSignal.any([signal,batch.controller.signal]) : batch.controller.signal;
+    const stopping = pendingStops.get(owner);
+    if (stopping) await stopping;
+    signal.throwIfAborted();
+  }
   const controller = timeout == null ? null : new AbortController();
   const forwardAbort = () => controller?.abort(signal.reason);
   if (signal?.aborted) forwardAbort();
@@ -197,6 +205,7 @@ async function api(path, {method = "GET", body, signal, timeout, asBlob = false,
   const timer = controller && setTimeout(() => controller.abort(), timeout);
   let receivedResponse = false;
   const headers = {"X-Session-ID": owner};
+  if (method === "POST" && !route.startsWith("/api/archive/")) headers["X-Task-Batch"] = batch.id;
   if (accessToken && path !== "/api/health") headers[appTokenHeader()] = `Bearer ${accessToken}`;
   if (archiveCode) headers["X-Archive-Key"] = archiveCode;
   if (archiveProtocol) headers["X-Archive-Protocol"] = archiveProtocol;
@@ -217,6 +226,7 @@ async function api(path, {method = "GET", body, signal, timeout, asBlob = false,
     const response = await fetch(base.replace(/\/$/, "") + path, {method, headers,
       body: body instanceof FormData ? body : body ? JSON.stringify(body) : undefined, signal: requestSignal});
     receivedResponse = true;
+    requestSignal?.throwIfAborted();
     if (response.ok && asBlob) return await response.blob();
     if (response.status === 204 && !csvPost && route !== "/api/demo") return {};
     let data;
@@ -244,6 +254,7 @@ async function api(path, {method = "GET", body, signal, timeout, asBlob = false,
         && Array.isArray(data.chart.current_A) && Array.isArray(data.chart.voltage_V))) {
       throw new Error("响应内容与接口格式不符，请检查后端地址或登录状态。");
     }
+    requestSignal?.throwIfAborted();
     return data;
   } catch (error) {
     if (signal?.aborted) throw signal.reason;
@@ -287,6 +298,7 @@ function prepareControllerDefaults() {
     $("end-ms").value = Number.isFinite(end) && end > 0 ? String(Number(Math.min(0.8, end*1000).toPrecision(12))) : "0.8";
   }
 }
+let reviewedWave = null;
 function controls() {
   window.BuckComparisonView?.updateButtons();
   BuckDevices.refresh();
@@ -313,6 +325,12 @@ function controls() {
     $(id).placeholder=jointParasitics ? "" : "0";
   }
   const waiting = historyLocked();
+  if (reviewedWave!==state.summary) reviewedWave=null;
+  const reviewable=Boolean(state.dataset && state.mapping && state.summary && !state.savedRun);
+  $("analyze-waveform").disabled=waiting || !state.connected || !activeConversation || !reviewable;
+  $("wave-review-actions").hidden=!reviewable || reviewedWave!==state.summary;
+  $("wave-review-fit").disabled=waiting;
+  $("wave-review-fault").disabled=waiting;
   $("chat-mode").disabled=waiting || !state.connected || !$("chat-mode").querySelector("option:not(:disabled)");
   $("diagnostic-reference-file").disabled=waiting || !state.result;
   $("choose-diagnostic-reference").disabled=waiting || !state.result;
@@ -339,7 +357,7 @@ function controls() {
   $("csv-file").disabled = waiting;
   $("clear-data").disabled = waiting;
   $("send-chat").disabled = waiting || !state.connected || !activeConversation;
-  $("open-maintenance").disabled = waiting || !activeConversation;
+  window.BuckComparisonView?.resumeMaintenanceGuide();
   $("delete-chat").disabled = waiting;
   $("new-chat").disabled = waiting;
   document.querySelectorAll(".history-item").forEach(button => button.disabled = waiting);
@@ -616,6 +634,7 @@ async function importData(file = null, resolveFile = null, confirmedMapping = nu
     else notice("CSV 已自动加载并显示波形，请核对信号列与单位。", true);
     return {dataset:uploaded};
   } catch (error) {
+    if (signal.aborted && signal.reason?.name==="AbortError")return;
     if (state.dataset && !state.mapping) {
       $("mapping-details").open=true;
       ui($("stat-points"), "数据读取或检查未完成");
@@ -624,11 +643,17 @@ async function importData(file = null, resolveFile = null, confirmedMapping = nu
     notice(message); ui($("job-status"), stage);
     return {error:message};
   }
-  finally { clearTimeout(timer); status.hidden = true; state.busy = false; $("csv-file").value = ""; persistConversation(); controls(); }
+  finally {
+    clearTimeout(timer);
+    if (!(signal.aborted && signal.reason?.name==="AbortError")) {
+      status.hidden = true; state.busy = false; $("csv-file").value = ""; persistConversation(); controls();
+    }
+  }
 }
-async function applyMapping(justUploaded = false, signal) {
+async function applyMapping(justUploaded = false, signal = taskBatch.controller.signal) {
   if (!state.dataset) return;
   if (!justUploaded) await ensureDatasetAvailable();
+  signal.throwIfAborted();
   const selected = mappingFromForm();
   const summary = await api("/api/analyze", {method:"POST", body:{dataset_id:state.dataset.dataset_id, mapping:selected}, signal});
   if (state.deviceWaveSource && BuckDevices.mapKey(selected)!==BuckDevices.mapKey(state.deviceWaveSource.mapping)) {
@@ -656,10 +681,76 @@ function displaySummary() {
   $("wave-subtitle").textContent = state.dataset.filename;
   $("chart-empty").hidden = true; $("chart-container").hidden = false;
 }
+let fitTimer, fitStartedAt, trainingStartedAt;
+function startFitTimer(elapsedSeconds = 0, trainingSeconds = null) {
+  const start = performance.now() - elapsedSeconds * 1000;
+  fitStartedAt = Math.min(fitStartedAt ?? start, start);
+  const timer = $("fit-elapsed");
+  trainingStartedAt = Number.isFinite(trainingSeconds)
+    ? Math.min(trainingStartedAt ?? Infinity, performance.now() - trainingSeconds * 1000) : undefined;
+  const render = () => {
+    const seconds = Math.floor((performance.now() - (trainingStartedAt ?? fitStartedAt)) / 1000);
+    ui(timer, trainingStartedAt === undefined ? `已用时 ${seconds} 秒` : `PANN 训练时间：${seconds} 秒`);
+  };
+  render();
+  timer.hidden = false;
+  if (fitTimer === undefined) fitTimer = setInterval(render, 1000);
+}
+function stopFitTimer() {
+  clearInterval(fitTimer);
+  fitTimer = fitStartedAt = trainingStartedAt = undefined;
+  $("fit-elapsed").hidden = true;
+}
+async function stopCurrentTasks() {
+  const owner=sessionId, batch=taskBatch, button=$("stop-current-tasks");
+  if (pendingStops.has(owner)) return;
+  const stopping=api("/api/tasks/stop",{method:"POST",owner,batch,timeout:30000});
+  pendingStops.set(owner,stopping);
+  button.disabled=true;
+  taskBatch={id:crypto.randomUUID(), controller:new AbortController()};
+  batch.controller.abort(new DOMException(tr("当前任务已停止。"),"AbortError"));
+  BuckHarness.stopLocal();
+  closeCsvLibrary();
+  const finishManualStop=stopManualProgress();
+  document.dispatchEvent(new Event("buck-stop-tasks"));
+  pendingConfigurationStart=null;
+  const plan=currentIdentificationPlan();
+  if (plan && !["complete","cancelled"].includes(plan.status)) {
+    plan.status="cancelled"; plan.jobId=null; plan.note="当前任务已停止。";
+    try { saveIdentificationPlan(plan); } catch(error) { notice(error.message); }
+  }
+  state.job=null;
+  state.busy=state.chatBusy=state.syncBusy=state.planRunning=false;
+  $("csv-import-status").hidden=true;
+  $("csv-file").value="";
+  stopFitTimer();
+  ui($("job-status"),"已释放界面，正在停止后台任务…");
+  ui($("agent-status"),"已释放界面，正在停止后台任务…");
+  try {
+    persistConversation(); controls();
+    const response=await stopping;
+    if(response.status!=="stopped")throw Error(tr("无法确认后台停止状态。"));
+    void finishManualStop?.(true);
+    if(owner!==sessionId)return;
+    const label=response.external_plecs_unconfirmed ? "后台任务已停止，请在 PLECS 中确认已接收的仿真是否结束。" : "当前任务已停止。";
+    ui($("job-status"),label); ui($("agent-status"),label);
+  } catch(error){
+    void finishManualStop?.(false);
+    if(owner===sessionId){
+      ui($("job-status"),"无法确认后台停止状态。");
+      ui($("agent-status"),"无法确认后台停止状态。");
+      notice(tr("请检查连接后再次点击「停止当前任务」。")+" "+error.message);
+    }
+  } finally {
+    pendingStops.delete(owner); button.disabled=false; controls();
+  }
+}
 async function startFit({fromChat=false,waitForCompletion=false,onSubmitted=null,executionSelection=null}={}) {
   if (!state.identificationOpen || !state.mapping || (fromChat ? state.busy || state.syncBusy || state.job : historyLocked()) || resultMatchesCurrent(state.result)) return;
+  const batch = taskBatch;
   let submitted=false;
   try {
+    startFitTimer();
     const inputIssue=fullPannInputIssue();
     if(inputIssue) throw new Error(tr(inputIssue));
     const fitOptions = options();
@@ -669,11 +760,13 @@ async function startFit({fromChat=false,waitForCompletion=false,onSubmitted=null
       if(fitOptions.pwm_source==='measured'&&!state.mapping.pwm)throw new Error(tr(missingMeasuredPwmHint()));
     }
     state.busy = true; controls(); invalidateResult(); notice();
-    await ensureDatasetAvailable();
     ui($("job-status"), "正在提交辨识任务…");
+    await ensureDatasetAvailable();
+    batch.controller.signal.throwIfAborted();
     submitted=true;
     const response = await api("/api/identify", {method:"POST", body:{dataset_id:state.dataset.dataset_id,mapping:state.mapping,options:fitOptions,
       ...(BuckDevices.current().id ? {device_workspace:BuckDevices.current().id} : {})}});
+    batch.controller.signal.throwIfAborted();
     BuckDevices.jobStarted(response.job_id);
     if(onSubmitted)onSubmitted(response.job_id);
     if (response.resumed) notice("已找回正在运行的辨识任务，正在恢复进度。",true);
@@ -682,24 +775,27 @@ async function startFit({fromChat=false,waitForCompletion=false,onSubmitted=null
     if (fromChat) { void watchJob(response.job_id); return {job_id:response.job_id}; }
     await watchJob(response.job_id);
   } catch (error) {
+    if (batch !== taskBatch) return {status:"cancelled"};
     // The POST may have reached the server even when its response was lost.
     if (!waitForCompletion && submitted && (!error.status || error.status===409 || error.status>=500)) {
       try { if (await resumeActiveJob()) return fromChat ? {job_id:state.job,resumed:true} : undefined; } catch { /* Keep the original error visible. */ }
     }
+    stopFitTimer();
     notice(error.message);
     ui($("job-status"), submitted && (!error.status || error.status>=500) ? "提交状态暂未确认，请检查连接后重试。" : "辨识未完成");
     if (fromChat) return {error:error.message,uncertain:submitted && (!error.status || error.status>=500 || error.status===409)};
   }
-  finally { state.busy = false; controls(); }
+  finally { if (batch === taskBatch) { state.busy = false; controls(); } }
 }
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function resumeActiveJob() {
   if (state.job) return true;
+  const batch = taskBatch;
   const conversationId=activeConversation?.id;
   let response;
   try { response=await api("/api/jobs/active",{timeout:10000}); }
   catch (error) { if (error.status===404) return false; throw error; }
-  if (activeConversation?.id!==conversationId || !response.job?.job_id) return false;
+  if (batch!==taskBatch || activeConversation?.id!==conversationId || !response.job?.job_id) return false;
   if (response.job.device_workspace!==undefined) BuckDevices.jobStarted(response.job.job_id,response.job.device_workspace);
   notice("已找回正在运行的辨识任务，正在恢复进度。",true);
   void watchJob(response.job.job_id);
@@ -708,16 +804,18 @@ async function resumeActiveJob() {
 async function watchJob(id) {
   if (state.job) return;
   state.job = id; persistConversation(); controls();
-  const started = Date.now();
+  startFitTimer();
   let retries=0, refreshExperiments=false;
   try {
     // A long training run has no total polling deadline; the job decides when it ends.
-    while (true) {
+    while (state.job === id) {
       let response;
       try {
         response = await api(`/api/jobs/${id}`);
-        if (!["queued","running","complete","failed"].includes(response.status)) throw new Error("任务进度响应不完整。");
+        if (state.job !== id) return {status:"cancelled"};
+        if (!["queued","running","complete","failed","cancelled"].includes(response.status)) throw new Error("任务进度响应不完整。");
       } catch (error) {
+        if (state.job !== id) return {status:"cancelled"};
         if (error.status && ![408,429].includes(error.status) && error.status<500) throw error;
         retries++;
         // Keep the ID and lock: a failed GET does not cancel server training.
@@ -727,9 +825,16 @@ async function watchJob(id) {
       }
       if (retries) notice();
       retries=0;
+      if (response.status === "cancelled") {
+        ui($("job-status"),"当前任务已停止。");
+        return {status:"cancelled",job_id:id};
+      }
       const stages = {checking:"正在检查数据与电路配置…", pwm_reconstruction:"正在对训练电压去噪、重建 PWM 并检查脉冲质量…",
         initialization:"正在计算参数初值…", pann_training:"正在使用开关信息训练 PANN…", validation:"正在验证预测波形…"};
-      ui($("job-status"), response.status === "queued" ? "任务已排队…" : stages[response.stage] || `正在拟合与验证 · ${Math.round((Date.now()-started)/1000)} 秒`);
+      if (response.status === "queued" || response.status === "running") {
+        startFitTimer(response.elapsed_s ?? 0, response.stage === "pann_training" ? response.training_elapsed_s : null);
+        ui($("job-status"), response.status === "queued" ? "任务已排队…" : stages[response.stage] || "正在拟合与验证…");
+      }
       if (response.status === "complete") {
         let matches=false;
         try { matches=BuckDevices.ownsRun(id) && resultMatchesCurrent(response.result); } catch { /* The user may have edited fields before recovery. */ }
@@ -740,7 +845,10 @@ async function watchJob(id) {
           return {error:tr("原任务已完成，当前配置尚未辨识")};
         }
         state.result = response.result; state.resultId = id; displayResult();
-        ui($("job-status"), `辨识完成 · 用时 ${response.result.elapsed_s} 秒`);
+        const {elapsed_s, training_elapsed_s} = response.result;
+        ui($("job-status"), Number.isFinite(training_elapsed_s)
+          ? `辨识完成 · 总用时 ${elapsed_s} 秒 · PANN 训练时间：${training_elapsed_s} 秒`
+          : `辨识完成 · 用时 ${elapsed_s} 秒`);
         return {status:"complete",job_id:id};
       }
       if (response.status === "failed") {
@@ -752,8 +860,11 @@ async function watchJob(id) {
     }
   } catch (error) { notice(error.message); ui($("job-status"), "任务未完成，请检查提示"); return {error:error.message}; }
   finally {
-    try { if (refreshExperiments) await recoverExperiments(); }
-    finally { state.job = null; persistConversation(); controls(); }
+    if (state.job === id) {
+      stopFitTimer();
+      try { if (refreshExperiments) await recoverExperiments(); }
+      finally { if (state.job === id) { state.job = null; persistConversation(); controls(); } }
+    }
   }
 }
 function resultReviewReasons(result) {
@@ -1350,9 +1461,13 @@ async function applyIdentificationAction(action, context) {
   const started=await startFit({fromChat:true,executionSelection:action.execution_selection});
   return prefix+" "+(started?.job_id ? tr("辨识任务已提交，进度与结果将在右侧显示。") : tr("未能启动实验：")+tr(started?.error || "请检查当前任务和输入设置。"));
 }
-async function sendMessage(value, {analysisRequest=false,deviceComparison=null,maintenanceGuide=null,signal}={}) {
+async function sendMessage(value, {analysisRequest=false,deviceComparison=null,maintenanceGuide=null,waveformReview=false,signal}={}) {
+  const batch = taskBatch;
+  signal = signal ? AbortSignal.any([signal,batch.controller.signal]) : batch.controller.signal;
   const standaloneContext=deviceComparison ? {device_comparison:deviceComparison} :
-    maintenanceGuide ? {maintenance_guide:maintenanceGuide} : null;
+    maintenanceGuide ? {maintenance_guide:maintenanceGuide} : waveformReview ? {waveform_review:true} : null;
+  const reviewScope=waveformReview ? BuckDevices.current().scope : null;
+  const reviewSummary=waveformReview ? state.summary : null;
   signal?.throwIfAborted();
   const language=window.BuckI18n.language;
   const images=standaloneContext ? [] : chatImages();
@@ -1393,6 +1508,10 @@ async function sendMessage(value, {analysisRequest=false,deviceComparison=null,m
     finishPending = startPendingReply("正在读取实验上下文…");
     // Restore unanalysed input from UI state. A chat must not discard a displayed
     // result because its source cache expired; execution restores inputs in startFit.
+    if (waveformReview) {
+      await ensureDatasetAvailable();
+      Object.assign(standaloneContext,{dataset_id:state.dataset.dataset_id,mapping:state.mapping});
+    }
     let datasetAvailable=Boolean(state.dataset);
     if (!standaloneContext && state.mapping && !analyzeResult) {
       try { await ensureDatasetAvailable(); } catch (error) { datasetAvailable=false;notice(error.message); }
@@ -1418,6 +1537,7 @@ async function sendMessage(value, {analysisRequest=false,deviceComparison=null,m
     }
     if (!standaloneContext) { try { await syncPlecsConfig(); } catch (error) { notice(error.message); } }
     const common={message:text,...($("chat-mode").value==="gpt-6.1-terra"?{chat_model:"gpt-6.1-terra"}:{}),reasoning_mode:$("reasoning-mode").value,language};
+    signal.throwIfAborted();
     const response = await window.BuckHarness.request(standaloneContext ? {...common,...standaloneContext} :
       {...common,images,...(pdf ? {pdf} : {}),history:previousHistory,current_result_analysis:currentOnly,circuit_filename:$("controller-image-name").value,
       workspace_context:workspaceContext ? BuckWorkspaceCommands.catalog(requestMessage.id) : undefined,
@@ -1482,6 +1602,11 @@ async function sendMessage(value, {analysisRequest=false,deviceComparison=null,m
       ...(response.ui_action ? {ui_action:response.ui_action,ui_action_status:response.ui_action_status} : {}),
       ...(analysisMeta && !response.job_id ? {analysis:{...analysisMeta,request_id:requestMessage.id}} : {})}, replyMode);
     article.dataset.messageId=savedReply.id;
+    if (waveformReview && !response.error_code && reviewScope===BuckDevices.current().scope &&
+        state.summary===reviewSummary && response.waveform_review?.sha256===state.dataset?.sha256) {
+      reviewedWave=reviewSummary;
+      if (response.waveform_review.needs_review) BuckComparisonView.openFaultView();
+    }
     if (response.job_id) { BuckDevices.jobStarted(response.job_id); invalidateResult(); void watchJob(response.job_id); }
   } catch (error) {
     if (signal?.aborted) return;
@@ -1496,6 +1621,7 @@ async function sendMessage(value, {analysisRequest=false,deviceComparison=null,m
     if (!note) window.alert("Chat request failed. Please check the backend connection and try again.");
   } finally {
     finishPending?.();
+    if (batch !== taskBatch) return;
     state.chatBusy = false;
     controls();
     if (workspaceReply) {
@@ -1750,7 +1876,13 @@ $("toggle-csv-library").onclick = () => void toggleCsvLibrary();
 $("dropzone").ondragover = event => {event.preventDefault();$("dropzone").classList.add("dragover");};
 $("dropzone").ondragleave = () => $("dropzone").classList.remove("dragover");
 $("dropzone").ondrop = event => {event.preventDefault();$("dropzone").classList.remove("dragover");if(event.dataTransfer.files[0])void importData(event.dataTransfer.files[0]);};
-$("apply-mapping").onclick = async()=>{state.busy=true;controls();try{await applyMapping();notice("列映射已应用。",true);}catch(e){notice(e.message);}finally{state.busy=false;persistConversation();controls();}};
+$("apply-mapping").onclick = async()=>{
+  const batch=taskBatch;
+  state.busy=true; controls();
+  try { await applyMapping(); if(batch===taskBatch)notice("列映射已应用。",true); }
+  catch(e){ if(batch===taskBatch)notice(e.message); }
+  finally { if(batch===taskBatch){state.busy=false;persistConversation();controls();} }
+};
 for(const id of ["map-time","map-current","map-voltage","map-pwm","time-unit","current-unit","voltage-unit"]) $(id).onchange=()=>{state.mapping=null;invalidateResult();ui($("job-status"), "映射已更改，请点击应用并检查数据");controls();};
 for(const id of ["vin","frequency","fit-mode","fixed-r","fit-method","pann-state","pann-cycles","pann-epochs","start-ms","end-ms","train-fraction"]) $(id).oninput=()=>{
   if(id==="fit-mode" && $("fit-mode").value==="FULL_STAGE") $("fit-method").value="circuit_fit";
@@ -1787,6 +1919,9 @@ for (const [id,key] of [["truth-l","l"],["truth-c","c"]]) $(id).oninput=()=>{
   persistConversation();
 };
 $("enter-identification").onclick=()=>setIdentificationOpen(true);
+$("analyze-waveform").onclick=()=>void sendMessage(tr("请检查当前 CSV 的测量波形，判断是否适合参数辨识，并说明下一步。"),{waveformReview:true});
+$("wave-review-fault").onclick=()=>BuckComparisonView.openFaultView();
+$("wave-review-fit").onclick=()=>setIdentificationOpen(true);
 for (const side of ["left", "right"]) {
   $(`toggle-${side}-pane`).onclick=()=>setPaneCollapsed(side,!$("workspace").classList.contains(`${side}-collapsed`));
 }

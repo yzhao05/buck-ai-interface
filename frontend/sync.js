@@ -169,6 +169,7 @@ async function reconcileFiles(record, remoteFiles, {verify=false,receipt={},prog
   return {missing,files:archiveFileStamp([...local.values()]),verifiedFiles};
 }
 async function synchronizeArchive({preferRemote=false,background=false,currentFirst=false,verify=false}={}) {
+  const batch=taskBatch;
   clearTimeout(archiveTimer);archiveTimer=null;
   if (!archiveEnabled || !state.connected) return;
   archiveVerifyPending ||= verify;
@@ -218,6 +219,7 @@ async function synchronizeArchive({preferRemote=false,background=false,currentFi
     let done=0, visited=0, foregroundHandled=false;
     const versioned=remote.conversations.every(item=>item.deleted || item.revision);
     for (const id of ordered) {
+      batch.controller.signal.throwIfAborted();
       // Release initial recovery after one conversation; the rest resumes with receipts.
       if ((currentFirst && foregroundHandled) || (background && versioned && !verify && done>=5)) {
         archiveBatchTail=new Set(ordered.slice(visited));
@@ -331,9 +333,11 @@ async function synchronizeArchive({preferRemote=false,background=false,currentFi
     if (!deferred) archiveLastSuccess=Date.now();
     syncStatus(retained ? "已同步，部分旧记录未能核对，仍保留在浏览器中。" : deferred ? "当前会话已处理，其余备份正在后台继续…" : missing ? "对话与实验记录已同步；部分 CSV 两端均无有效副本，请重新上传。" : archiveAgain ? "本轮同步完成，新修改将继续备份。" : archivePersistent ? "对话、实验记录和 CSV 已同步" : (serverArchiveOnly() ? "已写入服务器，但尚未确认持久存储。请检查服务器挂载。" : "已同步。后端尚未确认归档目录使用持久存储，重启后可能需要从浏览器恢复。"));
   } catch(error) {
+    if (batch!==taskBatch) return;
     failed=true;
     syncStatus((serverArchiveOnly() ? "服务器尚未保存，请保持页面打开。连接恢复后会重试：" : "同步未完成，本地数据保留；连接恢复后会重试：")+error.message);
   } finally {
+    if (batch!==taskBatch) return;
     state.syncBusy=false;
     try {
       // A later file/network failure must not leave already-merged metadata
@@ -363,6 +367,10 @@ async function synchronizeArchive({preferRemote=false,background=false,currentFi
   }
   return reopened;
 }
+document.addEventListener("buck-stop-tasks",()=>{
+  clearTimeout(archiveTimer);archiveTimer=null;
+  archiveRunning=archiveApplying=archiveAgain=archiveBackground=false;
+});
 async function recoverCsvFromArchive(dataset) {
   if (!archiveEnabled) return null;
   const id=activeConversation.id, epoch=activeConversation.file_epoch || 0;

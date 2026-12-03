@@ -136,6 +136,7 @@ async function selectExperiment(id,{fetchFull=true,persist=true,fromChat=false}=
   const run=readConversation(activeConversation.id)?.experiments?.find(item=>item.id===id);
   if(!run || !BuckDevices.ownsRun(run.id))return;
   closeResultLibrary();closeAnalysisMenu();
+  const batch=taskBatch;
   state.busy=true;controls();
   try{
     let result=structuredClone(run.result);
@@ -144,6 +145,7 @@ async function selectExperiment(id,{fetchFull=true,persist=true,fromChat=false}=
         if(job.status==="complete" && job.result.file_sha256===run.dataset.sha256 && JSON.stringify(job.result.parameters)===JSON.stringify(run.result.parameters))result=job.result;
       }catch{/* A durable snapshot remains viewable after the job cache expires. */}
     }
+    if(batch!==taskBatch)return;
     state.savedRun=structuredClone(run);state.resultId=run.id;
     state.result={...result,filename:result.filename || run.dataset.filename,file_sha256:result.file_sha256 || run.dataset.sha256};
     state.truthDraft={l:"",c:""};state.truthComparison=null;state.truthError="";
@@ -155,7 +157,7 @@ async function selectExperiment(id,{fetchFull=true,persist=true,fromChat=false}=
     $("selected-result").value=run.id;
     setIdentificationOpen(true);displayResult();renderResultLibrary();
   }catch(error){notice(error.message);}
-  finally{state.busy=false;if(persist)persistConversation();controls();}
+  finally{if(batch===taskBatch){state.busy=false;if(persist)persistConversation();controls();}}
 }
 function toggleResultLibrary(){
   if(!$("result-library-menu").hidden){closeResultLibrary();return;}

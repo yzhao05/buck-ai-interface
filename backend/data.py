@@ -165,7 +165,35 @@ def chart_data(a, predicted=None, limit=2400):
     return result
 
 
-def analyze(dataset: Dataset, mapping: Mapping):
+def waveform_screen(a):
+    """Describe excitation and a sustained quiet current tail on the original time axis."""
+    t, current, voltage = a[:, :3].T
+    threshold = max(1e-9, 0.001 * float(np.max(np.abs(current))))
+    active = np.flatnonzero(np.abs(current) > threshold)
+    start = int(active[-1]) + 1 if active.size else 0
+    flags = []
+    evidence = {"flags": flags, "near_zero_threshold_A": threshold}
+    if start < len(t):
+        duration = float(t[-1] - t[start])
+        share = duration / float(t[-1] - t[0])
+        evidence["current_tail"] = {"start_s": float(t[start]), "duration_s": duration, "time_fraction": share,
+                                    "samples": len(t) - start, "voltage_change_V": float(voltage[-1] - voltage[start])}
+        if not active.size:
+            flags.append("current_near_zero_throughout")
+        elif share >= 0.10 and len(t) - start >= 5:
+            flags.append("sustained_near_zero_current_tail")
+        if a.shape[1] == 4:
+            evidence["current_tail"]["gate_transitions"] = int(np.count_nonzero(np.diff(a[start:, 3])))
+    if active.size and np.ptp(current) == 0:
+        flags.append("constant_current")
+    if np.ptp(voltage) == 0:
+        flags.append("constant_voltage")
+    if a.shape[1] == 4 and np.ptp(a[:, 3]) == 0:
+        flags.append("constant_measured_gate")
+    return evidence
+
+
+def analyze(dataset: Dataset, mapping: Mapping, *, include_chart=True):
     a, notes = extract(dataset, mapping)
     t = a[:, 0]
     tail = a[t >= t[0] + 0.8 * (t[-1] - t[0])]
@@ -176,7 +204,9 @@ def analyze(dataset: Dataset, mapping: Mapping):
               "tail_current": weighted_stats(tail[:, 0], tail[:, 1]) if len(tail) > 1 else None,
               "tail_voltage": weighted_stats(tail[:, 0], tail[:, 2]) if len(tail) > 1 else None,
               "tail_note": "最后 20% 时间段的统计，未自动认定为稳态。", "warnings": notes,
-              "chart": chart_data(a)}
+              "waveform_screen": waveform_screen(a)}
+    if include_chart:
+        result["chart"] = chart_data(a)
     if a.shape[1] == 4:
         rises = t[1:][np.diff(a[:, 3]) > 0.5]
         result["pwm"] = {"rising_edges": len(rises),

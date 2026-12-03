@@ -135,9 +135,16 @@ document.addEventListener("DOMContentLoaded", () => {
     populate(type, rows);
   }
 
+  const guideWaiting="已打开维护和故障分析。当前任务结束后，助手会在本会话中发送操作指南。";
+  let pendingGuideScope = null;
+  function clearPendingGuide() {
+    if (pendingGuideScope && get("notice-text").textContent===tr(guideWaiting)) notice();
+    pendingGuideScope=null;
+  }
   function syncRecords() {
     const device = window.BuckDevices?.current();
     if (device?.scope !== currentScope) {
+      clearPendingGuide();
       if (currentScope !== undefined && active()) autoSelectWaves=false;
       currentScope = device?.scope;
       ids = {}; catalogKey = null; waves = []; runs = []; runsPickedByUser=false;
@@ -445,6 +452,7 @@ document.addEventListener("DOMContentLoaded", () => {
     ui(get("analysis-description"), compare ? "对比当前设备的两次波形与参数辨识记录。" : "查看测量波形、模型预测与验证误差。");
     get("analysis-panel").classList.toggle("comparing",compare);
     get("comparison-panel").hidden=!compare;
+    if (!compare) clearPendingGuide();
     BuckFault.refresh();
     if(compare) {
       if (sync) {
@@ -506,7 +514,26 @@ document.addEventListener("DOMContentLoaded", () => {
   for(const action of ["diagnose","explain","export"]) input(action).addEventListener("click",()=>void execute(action));
   get("comparison-panel").addEventListener("change",()=>{selectionRevision++;});
   mode.addEventListener("change",()=>{selectionRevision++;setMode();});
-  get("open-maintenance").addEventListener("click", () => {
+  function requestMaintenanceGuide() {
+    const csvStatus=state.dataset ? (state.mapping?.pwm ? "pwm_mapped" : "csv_loaded") : "no_csv";
+    void sendMessage(tr("请指导我上传 CSV、分析器件手册，并一步步使用维护和故障分析。"), {maintenanceGuide:csvStatus});
+  }
+  function resumeMaintenanceGuide() {
+    if (!pendingGuideScope || historyLocked()) return;
+    // Let the current UI update finish before sendMessage calls controls() again.
+    queueMicrotask(() => {
+      if (!pendingGuideScope || historyLocked()) return;
+      const sameView=active() && !get("analysis-panel").hidden && pendingGuideScope===BuckDevices.current().scope;
+      clearPendingGuide();
+      if (!sameView) return;
+      if (!state.connected) {
+        notice("已打开维护和故障分析。请连接后端后再次点击入口，获取操作指南。");
+        return;
+      }
+      requestMaintenanceGuide();
+    });
+  }
+  function openFaultView() {
     showWaveform();
     if (!active()) {
       mode.value="compare";
@@ -518,12 +545,34 @@ document.addEventListener("DOMContentLoaded", () => {
       fault.open=true;
       fault.querySelector("summary").focus();
     }
+  }
+  document.addEventListener("buck-stop-tasks",()=>{
+    clearPendingGuide();
+    ++loadVersion; ++selectionRevision;
+    loading=false;
+    actionController?.abort();
+    actionController=null;
+    replayRequest?.abort();
+    replayRequest=null;
+    updateButtons();
+  });
+  get("open-maintenance").addEventListener("click", () => {
+    openFaultView();
     if (!state.connected) {
       notice(tr("已打开维护和故障分析。请连接后端后再次点击入口，获取操作指南。"));
       return;
     }
-    const csvStatus=state.dataset ? (state.mapping?.pwm ? "pwm_mapped" : "csv_loaded") : "no_csv";
-    void sendMessage(tr("请指导我上传 CSV、分析器件手册，并一步步使用维护和故障分析。"), {maintenanceGuide:csvStatus});
+    if (!activeConversation) {
+      notice("已打开维护和故障分析。会话准备好后，再次点击入口即可获取操作指南。");
+      return;
+    }
+    if (historyLocked()) {
+      pendingGuideScope=BuckDevices.current().scope;
+      notice(guideWaiting,true);
+      return;
+    }
+    clearPendingGuide();
+    requestMaintenanceGuide();
   });
   document.addEventListener("buck-device-change",syncRecords);
   document.addEventListener("buck-language-change",()=>{
@@ -613,5 +662,5 @@ document.addEventListener("DOMContentLoaded", () => {
       input("wave-status").textContent, step.then==="export" ? tr("已生成对比报告。") : "",
       step.then==="diagnose" ? input("diagnosis").textContent : ""].filter(Boolean).join("\n");
   }
-  window.BuckComparisonView={updateButtons,compareFromChat,sevenPann:run=>matchesMethod(run,"pann")};
+  window.BuckComparisonView={openFaultView,updateButtons,resumeMaintenanceGuide,compareFromChat,sevenPann:run=>matchesMethod(run,"pann")};
 });

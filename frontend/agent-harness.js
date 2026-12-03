@@ -57,7 +57,10 @@ window.BuckHarness = (()=>{
     activeStream=controller;
     try{return await followEvents(id,controller.signal,storageKey);}
     catch(error){
-      if(controller.signal.aborted)return finishTask(id,controller.signal.reason,storageKey);
+      if(controller.signal.aborted){
+        if(controller.signal.reason?.stopAll)throw taskError('cancelled',id);
+        return finishTask(id,controller.signal.reason,storageKey);
+      }
       if(error.taskState)throw error;
       throw taskError('disconnected',id);
     }finally{if(activeStream===controller)activeStream=null;}
@@ -97,12 +100,15 @@ window.BuckHarness = (()=>{
     throw new Error('Connection interrupted. The Agent task remains on the backend; reconnect to retrieve it.');
   }
   async function request(body){
+    const batch=taskBatch;
     const task=await api('/api/agent/tasks',{method:'POST',body,timeout:null});
+    batch.controller.signal.throwIfAborted();
     rememberTask(task.id);
     return follow(task.id);
   }
   async function recover(){
     if(historyLocked())return;
+    const batch=taskBatch;
     let finishPending;
     state.chatBusy=true;
     try{
@@ -143,6 +149,7 @@ window.BuckHarness = (()=>{
       rememberMessage('assistant',text,{...response,agent_task_id:latest.id},mode);
       if(response.mode==='provider_error')window.alert(response.provider_error);
     }catch(error){
+      if(batch!==taskBatch)return;
       const note=taskNotice(error);
       if(!note)throw error;
       if(finishPending)note.response.recovery_elapsed_s=finishPending();
@@ -150,7 +157,7 @@ window.BuckHarness = (()=>{
       const article=message('assistant',note.text,'任务状态');
       decorateResponse(article,note.response);
       rememberMessage('assistant',note.text,note.response,'任务状态');
-    }finally{finishPending?.();state.chatBusy=false;controls();}
+    }finally{finishPending?.();if(batch===taskBatch){state.chatBusy=false;controls();}}
   }
   function bind(){
     setActiveTask(null);
@@ -179,6 +186,7 @@ window.BuckHarness = (()=>{
       finally{if(id===state.agentTask)button.disabled=false;}
     };
     document.getElementById('agent-resume').onclick=()=>recover().catch(error=>status(error.message));
+    document.getElementById('stop-current-tasks').onclick=stopCurrentTasks;
     document.getElementById('bridge-pair').onclick=async event=>{
       const button=event.currentTarget;
       const address=base, owner=sessionId;
@@ -225,5 +233,9 @@ window.BuckHarness = (()=>{
     };
   }
   function reset(){setActiveTask(null);ui(document.getElementById('bridge-instructions'),'');document.getElementById('agent-progress').open=false;document.getElementById('agent-preview').textContent='';document.getElementById('agent-instruction').value='';status('Agent 任务进度与恢复');}
-  return {request,recover,bind,reset,taskNotice,showOutcome,replyText};
+  function stopLocal(){
+    activeStream?.abort({stopAll:true});
+    showTerminated();
+  }
+  return {request,recover,bind,reset,stopLocal,taskNotice,showOutcome,replyText};
 })();

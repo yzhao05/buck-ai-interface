@@ -156,8 +156,9 @@ def test_settings_search_experiment_chat_flow(tmp_path,monkeypatch):
     owner=str(uuid.uuid4());client=TestClient(main.app);client.headers['X-Session-ID']=owner
     assert client.post('/api/plecs/settings',json={'executable':str(exe),'model_directory':str(root)}).status_code==200
     monkeypatch.setattr(plecs_local,'ensure_running',lambda owner:{'status':'ready'})
-    def simulate(args,who,result_id,*,include_profile):
+    def simulate(args,who,result_id,*,include_profile,stopped):
         assert include_profile
+        assert not stopped.is_set()
         assert who==owner and args['model'] in plecs_local.settings(who)['profiles']
         identifier='agent_'+'a'*32
         folder=tmp_path/'runtime/plecs'/__import__('hashlib').sha256(owner.encode()).hexdigest()[:20]/identifier

@@ -107,9 +107,9 @@ entry('interval', '开始时间 / 结束时间', 'start-ms end-ms', '区间 起�
       '界面单位ms，后端为秒；留空使用可用数据的对应端点。选择恒定负载且有效的辨识区间，必须开始早于结束。重建模式要求从0开始并结束于1ms前，示例建议0～0.8ms。图上拖动缩放不是修改此处辨识区间。')
 entry('train-fraction', '训练区间占比', 'train-fraction train-label', '训练 留出 验证 比例 train_fraction split heldout',
       '滑块50%～85%、步长5%、默认70%。在选定区间按时间取前段训练、后段留出验证，不是随机分样本。同记录留出不等于独立工况验证。提高训练占比会缩短留出段，不保证结果更准。')
-entry('identify', '开始参数辨识与任务状态', 'identify job-status identify-complete-hint',
+entry('identify', '开始参数辨识与任务状态', 'identify job-status fit-elapsed identify-complete-hint',
       '开始 计算 禁用 灰色 等待 已完成 identify start disabled',
-      '提交当前CSV、已应用映射和设置进行真实数值辨识并显示任务状态。需后端连接、有效数据/配置、可用方法、控制器必要确认，且不能与进行中的任务冲突；同配置已完成时提示修改参数再运行。按钮灰色有多种原因，需结合当前状态判断，不能仅凭说明猜原因。完成后自动保存本会话实验摘要。')
+      '提交当前CSV、已应用映射和设置进行真实数值辨识并显示任务状态。需后端连接、有效数据/配置、可用方法、控制器必要确认，且不能与进行中的任务冲突；同配置已完成时提示修改参数再运行。按钮灰色有多种原因，需结合当前状态判断，不能仅凭说明猜原因。训练状态下方按秒显示后端 PANN 训练阶段用时，恢复运行中任务时接续计时。完成后显示总用时和已记录的训练用时，并保存本会话实验摘要。')
 entry('circuit', '参考电路预览与放大 / 编辑', 'edit-circuit circuit-preview circuit-dialog circuit-fields circuit-drawing close-circuit',
       '参考电路 放大 编辑 拓扑 circuit editor preview',
       '开启寄生电阻时，缩略图显示 PLECS 非理想 Buck 参考工况。点击放大/编辑可查看原图。七参数模式在参数栏填写七个器件值，简化模式可点击下方接线图参数聚焦输入框。上传图优先显示。默认非理想参考图中的七项器件仅标名称和符号，辨识设置来自表单。关闭 × 丢弃未保存草稿。', 'frontend/circuit.js')
@@ -147,31 +147,35 @@ entry('conversation-search', '会话检索 / 填写检索问题 / 查看消息�
       '会话检索面板显示可检索消息，填写检索问题只在空输入框放入带省略号模板，不自动发送；替换主题后发送。Agent可检索本会话记录、分片读取长文并引用原文。回答旁来源箭头展开/收起来源，查看消息定位原消息，片段不代表全文已读。此功能与数值实验记录不同。', 'frontend/analyses.js')
 MAINTENANCE_GUIDE = {
     'zh': (
-        '1. 左侧“导入波形”先选择设备工作区，把待测 CSV 拖入“拖入 PLECS CSV”或点击选文件。'
+        '1. 左侧“导入波形”先选择设备工作区，把待测 CSV 拖入“拖入 PLECS CSV”或点击选文件，原文件最大 32 MiB。'
         '历史文件用“加载内置实验示例”旁的下拉箭头选择。已有待测数据时直接核对“信号与单位映射”；'
         '检查时间、电感电流、输出电压和单位。故障检测还需把实际门极列映射为 PWM；修改后点“应用并检查数据”。'
-        '2. 手册可选。聊天框下方“添加附件”→“添加 PDF”，选厂家 PDF，输入具体问题并发送，例如请按料号列出额定值、测试条件和页码。'
+        '2. 手册可选，每份 PDF 最大 8 MiB。聊天框下方“添加附件”→“添加 PDF”，选厂家 PDF，输入具体问题并发送，例如请按料号列出额定值、测试条件和页码。'
         '普通 PDF 附件提取文本，扫描页或曲线可补发截图。若要整理手册供项目复用，在同一菜单选“用 OpenAI 整理手册并存入共享知识库”；'
-        '选择 PDF 即启动导入，可在聊天框上方查看进度和保存结果。'
+        '选择 PDF 即启动共享导入，需后端已连接 OpenAI。在聊天框上方查看手册导入进度和保存结果；× 可收起该记录。'
+        '需要拟合前检查时，切换右栏到“波形与辨识结果”，在“波形观测”旁点“分析波形”。可疑波形会打开对比页供排查，检查本身不会启动训练。'
         '3. 用当前待测 CSV 直接检测：在右侧对比页底部展开“器件故障检测”，点“选择健康参考 CSV”。'
         '两份记录须同电路、同初态、同工况，从启动开始，有实际门极 PWM 和故障前健康波形。核对健康参考的四列及单位，点“对比波形并检测故障”查看异常时刻和候选原因。'
         '4. 需要对比解释或报告时，在上方选本设备的“参考波形 A”和“待测波形 B”，或选同一辨识方法的两条结果。'
         '要把 A/B 的故障检测结论用于对比，选两份含实际 PWM 的原始 CSV，核实并勾选 A 健康且初态、工况相同后，点“检测波形差异原因”。'
         '“让 Agent 解释对比结果”和“导出对比报告”使用上方选中的对比记录，底部独立检测的参考文件与结论不会自动带入。'
+        '需要中止时，展开“Agent 任务进度与恢复”。“终止 Agent 任务”只停止助手；“停止当前任务”同时停止本会话的训练、后续计划和手册导入。界面先解锁，以随后显示的后台确认状态为准。'
     ),
     'en': (
-        '1. In Import waveforms, select the Device workspace. Drop the subject CSV on Drop a PLECS CSV, or click to browse. '
+        '1. In Import waveforms, select the Device workspace. Drop the subject CSV on Drop a PLECS CSV, or click to browse. The original CSV can be up to 32 MiB. '
         'For a previous upload, open the arrow beside Load built-in example. If the subject is loaded, go to Signals & units. '
         'Check time, inductor current, output voltage and units. For fault detection map the measured gate column to PWM; after edits click Apply & check data. '
-        '2. A manual is optional. Below the chat input, select Add attachment → Add PDF, choose the manufacturer PDF, then send a question asking for the part number, ratings, test conditions and page numbers. '
+        '2. A manual is optional. Each PDF can be up to 8 MiB. Below the chat input, select Add attachment → Add PDF, choose the manufacturer PDF, then send a question asking for the part number, ratings, test conditions and page numbers. '
         'Chat PDF attachments use extracted text; attach a screenshot for scanned pages or plots. For project-wide reuse choose Import manual into shared knowledge base with OpenAI in the same menu. '
-        'Selecting the PDF starts the import; follow progress and the save result above the input. '
+        'Selecting the PDF starts the shared import and requires an OpenAI connection on the backend. Follow Manual import progress above the input. The × hides that record. '
+        'For a pre-fit check, switch the right panel to Waveforms & results and click Analyze waveform beside the waveform heading. A suspected issue opens the comparison view for investigation. The check does not start training. '
         '3. To check the currently imported subject, open Component fault detection at the bottom of the comparison view and click Choose healthy reference CSV. '
         'Both runs must match in circuit, initial state and operating conditions, start at power-up and contain measured gate PWM and healthy pre-event samples. '
         'Check the four reference columns and units, then click Compare waveforms and detect faults to see the estimated onset and candidate causes. '
         '4. For an explanation or report, select Reference waveform A and Test waveform B above, or two identification results for the same method. '
         'To include the A/B fault check, select two original CSVs with mapped gate PWM, confirm that A is healthy with matching conditions and click Check for fault signatures. '
-        'Ask the agent to explain and Export comparison report use the selected comparison records. The separate check at the bottom does not populate that comparison.'
+        'Ask the agent to explain and Export comparison report use the selected comparison records. The separate check at the bottom does not populate that comparison. '
+        'To stop work, expand the Agent progress panel. Stop Agent task ends the assistant task. Stop current tasks also stops training, pending plan steps and manual imports for this conversation. Controls unlock immediately; check the subsequent backend acknowledgement.'
     ),
 }
 
@@ -179,7 +183,7 @@ entry('maintenance-guide', '进入维护和故障分析：CSV、手册与操作�
       '维护指南 上传CSV 分析厂家手册 步骤 maintenance walkthrough manual fault analysis', MAINTENANCE_GUIDE['zh'], 'frontend/comparison-view.js')
 entry('chat', 'AI 实验助手：输入、发送与快捷提问', 'chat-input send-chat chat-form chat-context chat-mode',
       '提问 发送 快捷 理解我的仿真波形 分析误差 规划下一步 进入维护和故障分析 chat send prompt maintenance fault analysis',
-      '发送键左侧的聊天模型菜单可选择 DeepSeek 或 GPT-6.1 Terra。从下一条消息起使用所选模型，浏览器按后端地址记住选择。输入最多4000字符；发送箭头或Enter提交，Shift+Enter换行。欢迎区前两个快捷问题直接发送给助手。第三个按钮“进入维护和故障分析”打开当前设备的波形与辨识结果对比视图；同时向当前聊天助手请求分步操作指南；已导入待测数据时会展开器件故障检测。上下文标签表示关联数据。工具由Agent按问题与已有证据选择，不强制检索；执行辨识、改参数、仿真须依据明确请求。')
+      '发送键左侧的聊天模型菜单可选择 DeepSeek 或 GPT-6.1 Terra。从下一条消息起使用所选模型，浏览器按后端地址记住选择。输入最多4000字符；发送箭头或Enter提交，Shift+Enter换行。欢迎区前两个快捷问题直接发送给助手。第三个按钮“进入维护和故障分析”打开当前设备的波形与辨识结果对比视图；会话忙时仍可进入，待当前任务结束后在同一设备和会话的对比页发送一份操作指南；空闲且已连接时直接发送；已导入待测数据时会展开器件故障检测。上下文标签表示关联数据。工具由Agent按问题与已有证据选择，不强制检索；执行辨识、改参数、仿真须依据明确请求。')
 entry('reasoning', '回答模式：快速 / 思考', 'reasoning-mode',
       '快速模式 思考模式 reasoning thinking fast low high',
       '默认使用思考模式。DeepSeek 快速模式关闭思考，思考模式开启思考。GPT-6.1 Terra 快速模式使用轻度推理（low），思考模式使用高强度推理（high）。都可使用同一工具目录，应用不限制每条回答的耗时、费用和模型调用次数，输出长度由模型服务决定。不是计算方法，也不会切换PANN/积分。模式随会话保存。费用元数据保留在会话记录中，不在回答下方展示；它是本轮本地USD估算，不是DeepSeek账户账单或每日花费，不能与平台显示的人民币金额直接比较。完整响应按服务商返回的用量估算费用；DeepSeek 默认采用对应模型高峰价格，Terra 使用 OpenAI 标准价格，缓存输入单独计价。')
@@ -195,7 +199,10 @@ entry('agent-progress', 'Agent 任务进度与恢复面板', 'agent-progress age
 entry('agent-steer', '追加指令 / 发送追加指令', 'agent-instruction agent-steer',
       '追加指令 补充 方向 停止条件 steer instruction',
       '向当前活跃Harness任务补充排查方向或停止条件，最多4000字符；空内容或没有当前任务不发送。不是发起独立新聊天，也不是修改正在执行的数值算法参数。', 'frontend/agent-harness.js')
-entry('agent-stop', '终止任务 / 找回或恢复任务', 'agent-cancel agent-resume',
+entry('stop-current', '停止当前任务 / Stop current tasks', 'stop-current-tasks',
+      '停止训练 停止辨识 停止全部 当前会话 cancel training stop tasks',
+      '任务进度面板的第四个按钮用于停止本会话的 Agent、排队或执行中的辨识和后续计划，并释放界面。若后台未确认，请检查连接后再次点击。已交给外部 PLECS 的仿真需在 PLECS 中确认。', 'frontend/app.js')
+entry('agent-stop', '终止 Agent 任务 / 找回或恢复任务', 'agent-cancel agent-resume',
       '停止任务 终止 取消 中断 找回 恢复 agent cancel stop terminate resume recover',
       '终止当前 Agent 后可直接发送新任务。已终止的任务不能恢复，已经完成的修改和计算会保留。找回/恢复可以重新连接运行中的任务、取回已完成的回答，或尝试恢复意外中断和失败的任务。已执行实验复用证据，状态未知的操作不应盲目重做。恢复产生的配置建议不会自动应用到可能已变更的界面。结果分析任务绑定提交时的快照，与当前结果不同时会提示重新选择。', 'frontend/agent-harness.js')
 entry('plan', '辨识计划面板：折叠、继续、取消与关闭', 'identification-plan identification-plan-details plan-continue plan-cancel plan-close plan-progress plan-runs',
@@ -204,9 +211,9 @@ entry('plan', '辨识计划面板：折叠、继续、取消与关闭', 'identif
 entry('statistics', '右侧波形统计卡片', 'stat-voltage stat-current stat-duration stat-points',
       '平均输出电压 电感电流RMS 数据时长 数据点 时间加权 statistics RMS duration',
       '平均输出电压单位V、电感电流RMS单位A，均为当前已分析数据全段的时间加权统计；数据时长单位ms。不是参数真值、不是留出RMSE，也不随图形局部缩放变成该局部统计。')
-entry('waveform', '波形观测：全段 / 末10周期 / 框选缩放', 'view-full view-tail current-chart voltage-chart pwm-chart chart-container chart-tooltip',
+entry('waveform', '波形观测：全段 / 末10周期 / 框选缩放', 'analyze-waveform wave-review-fault wave-review-fit view-full view-tail current-chart voltage-chart pwm-chart chart-container chart-tooltip',
       '全段 末10周期 波形 缩放 双击 测量 模型预测 waveform zoom full tail',
-      '全段清除缩放；末10周期按当前波形终点和使用的开关频率显示末段。拖动框选放大、双击还原，悬停显示读数。青色为测量、橙色虚线为预测，横轴ms，电流A、电压V。导入后显示电流和电压；若映射了实际门极 PWM，第三张图按 0/1 阶梯显示实测门极，与前两张图同步缩放。显示波形会抽样，辨识使用完整所选数据；缩放不修改训练区间或重新计算。')
+      '“分析波形”在已应用映射的当前 CSV 上读取全段原始采样的统计、近零尾段和门极翻转，向 Agent 请求拟合前检查。检测到可疑信号后打开问题分析，可另选同工况健康参考；也可回到单记录视图进入参数辨识。检查不会提交训练，不需要已有辨识结果。全段清除缩放；末10周期按当前波形终点和使用的开关频率显示末段。拖动框选放大、双击还原，悬停显示读数。青色为测量、橙色虚线为预测，横轴ms，电流A、电压V。导入后显示电流和电压；若映射了实际门极 PWM，第三张图按 0/1 阶梯显示实测门极，与前两张图同步缩放。显示波形会抽样，辨识使用完整所选数据；缩放不修改训练区间或重新计算。')
 entry('result-library', '参数辨识结果卡片与历史结果下拉', 'results-card toggle-result-library result-library-menu result-library-list result-archive-note',
       '历史结果 下拉 已保存结果 snapshot result library',
       '标题旁下拉箭头展开/收起当前设备在本会话中的辨识记录，点击其他区域保持展开；列表内按Esc可收起。点击记录后收起列表并切换右侧查看的结果及其真值对照，不启动新计算，不把该结果配置自动覆盖到左侧。若后端完整结果过期，仍可显示持久摘要；缺少完整波形/诊断时应说明。', 'frontend/experiments.js')

@@ -38,7 +38,24 @@ const fixture = require('./harness-browser-fixture.cjs');
         assert.equal(calls.length,0);
         await page.evaluate(() => {state.connected=true; controls();});
       }
-      await entry.click();
+      if (status === 'no_csv') {
+        await page.evaluate(() => {state.syncBusy=true; controls();});
+        await entry.click();
+        await entry.click();
+        assert.equal(await page.locator('#comparison-mode').inputValue(),'compare');
+        assert.match(await page.locator('#notice-text').innerText(),/当前任务结束后/);
+        assert.equal(calls.length,0);
+        await page.locator('#comparison-mode').selectOption('single');
+        await page.evaluate(() => {state.syncBusy=false; controls();});
+        assert.equal(await page.evaluate(() => state.chatBusy),false);
+        assert.equal(calls.length,0);
+        await page.evaluate(() => {state.syncBusy=true; controls();});
+        await entry.click();
+        await entry.click();
+        await page.evaluate(() => {state.syncBusy=false; controls();});
+      } else {
+        await entry.click();
+      }
       await page.waitForFunction(() => !state.chatBusy && document.querySelector('.message.assistant .message-content')?.textContent.includes('Guide received'));
       assert.equal(calls.length,1);
       assert.equal(calls[0].language,language);
@@ -48,6 +65,25 @@ const fixture = require('./harness-browser-fixture.cjs');
       assert.equal(await page.locator('#fault-panel').isVisible(),status !== 'no_csv');
       assert.equal(await page.locator('#chat-input').inputValue(),'Draft question');
       assert.equal(await page.evaluate(() => chatPdf()?.name),'draft.pdf');
+      if (status !== 'no_csv') {
+        const digest = await page.evaluate(() => state.dataset.sha256);
+        let fits = 0;
+        await page.route('**/api/identify', route => { fits++; return route.abort(); });
+        await page.route('**/api/chat', route => {
+          const request = route.request().postDataJSON();
+          assert.equal(request.waveform_review,true);
+          assert.ok(request.dataset_id && request.mapping);
+          assert.equal(request.pdf,undefined);
+          return route.fulfill({json:{mode:'deepseek',answer:'Waveform checked',
+            waveform_review:{sha256:digest,needs_review:status==='pwm_mapped'}}});
+        });
+        await page.locator('#comparison-mode').selectOption('single');
+        await page.locator('#analyze-waveform').click();
+        await page.waitForFunction(() => !state.chatBusy && reviewedWave===state.summary);
+        assert.equal(await page.locator('#comparison-mode').inputValue(),status==='pwm_mapped'?'compare':'single');
+        assert.equal(await page.locator('#chat-input').inputValue(),'Draft question');
+        assert.equal(fits,0);
+      }
       assert.deepEqual(errors,[]);
       await page.close();
     }

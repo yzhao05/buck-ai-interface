@@ -2,7 +2,7 @@
 from . import plecs_local, plecs_diagnostics
 
 
-def execute(owner, payload):
+def execute(owner, payload, stopped=None):
     name, args = payload['tool'], payload.get('arguments') or {}
     context = payload['context']
     def bind():
@@ -32,7 +32,8 @@ def execute(owner, payload):
     if name == 'open_plecs_model':
         return plecs_diagnostics.open_model(owner, args.get('model'))
     if name == 'run_plecs_experiment':
-        report = plecs_diagnostics.experiment(args, owner, payload.get('result_id'), include_profile=True)
+        report = plecs_diagnostics.experiment(args, owner, payload.get('result_id'), include_profile=True,
+                                              **({'stopped': stopped} if stopped is not None else {}))
         if report.get('status') == 'completed':
             folder = plecs_diagnostics.ROOT / 'runtime/plecs' / __import__('hashlib').sha256(owner.encode()).hexdigest()[:20] / report['experiment_id']
             # Transport only; removed before any content is sent to the model.

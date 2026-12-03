@@ -39,25 +39,24 @@ def omit_access_query(record):
 
 
 logging.getLogger('uvicorn.access').addFilter(omit_access_query)
-from .diagnostic_controls import compatible, run_controls
+from .diagnostic_controls import compatible
 
 from . import chat
 from . import plecs_local
 from . import plecs_bridge, plecs_execution
 from .plecs_help import companion_command, connection_outcome, manual_help
 from . import simulation_analysis
-from .reference_replay import replay as replay_baseline
 from .schemas import FitOptions
 from . import agent_tasks, harness_runtime
 from pydantic import BaseModel, Field
 from .data import MAX_BYTES, analyze, read_csv, suggest_mapping
-from .identification import identify
-from .fault_diagnosis import FaultDiagnosisRequest, diagnose as diagnose_fault
+from .task_worker import Worker, Stopped
+from .fault_diagnosis import FaultDiagnosisRequest
 from .pann_adapter import available as pann_available
 from .parameter_comparison import with_ground_truth
 from .schemas import AnalysisRequest, ChatRequest, FitRequest, Mapping
-from .report import ReportRequest, build_pdf
-from .comparison_report import ComparisonReport, build_comparison_pdf
+from .report import ReportRequest
+from .comparison_report import ComparisonReport
 
 from . import manual_import
 from .csv_upload import read_csv_upload
@@ -84,6 +83,9 @@ diagnostic_slot = threading.Lock()
 dataset_parse_slot = threading.Lock()
 comparison_parse_queue = asyncio.Lock()
 TTL = 3600
+foreground_tasks = defaultdict(set)
+direct_simulations = defaultdict(set)
+stopped_batches = {}
 
 
 @app.middleware("http")
@@ -108,6 +110,8 @@ async def size_limit(request: Request, call_next):
 
 def cleanup():
     now = time.time()
+    for key in [key for key, until in stopped_batches.items() if until <= now]:
+        del stopped_batches[key]
     active_datasets = {j["dataset_id"] for j in jobs.values() if j.get("status") in ("queued", "running")}
     for store in (datasets, jobs):
         for key, item in list(store.items()):
@@ -141,6 +145,39 @@ def throttle(owner, action, maximum):
         events.append(now)
 
 
+async def foreground(owner: str = Depends(session), x_task_batch: uuid.UUID | None = Header(None)):
+    """Track foreground requests, including submissions still receiving their input."""
+    task = asyncio.current_task()
+    if (owner, x_task_batch) in stopped_batches:
+        raise HTTPException(409, "当前任务已停止。")
+    foreground_tasks[owner].add(task)
+    try:
+        yield owner
+    except asyncio.CancelledError:
+        raise HTTPException(409, "当前任务已停止。")
+    finally:
+        foreground_tasks[owner].discard(task)
+        if not foreground_tasks[owner]:
+            foreground_tasks.pop(owner, None)
+
+
+async def compute(operation, *args, **kwargs):
+    worker = Worker()
+    try:
+        return await asyncio.to_thread(worker.run, operation, *args, **kwargs)
+    except asyncio.CancelledError:
+        await asyncio.to_thread(worker.stop)
+        raise
+
+
+async def import_dataset(raw, name, owner, **options):
+    stopped = threading.Event()
+    try:
+        return await asyncio.to_thread(add_dataset, raw, name, owner, stopped=stopped, **options)
+    finally:
+        stopped.set()
+
+
 def get_dataset(identifier, owner):
     with lock:
         item = datasets.get(identifier)
@@ -149,19 +186,19 @@ def get_dataset(identifier, owner):
         return item["data"]
 
 
-def add_dataset(raw, name, owner, *, reference=False, reference_purpose="diagnostic", keep_dataset_id=None):
+def add_dataset(raw, name, owner, *, reference=False, reference_purpose="diagnostic", keep_dataset_id=None, stopped=None):
     # Parsing expands CSV bytes into arrays/objects; serialize this peak across
     # uploads and demo requests, including synchronous worker threads.
     if not dataset_parse_slot.acquire(blocking=False):
         raise HTTPException(503, "已有 CSV 正在解析，请稍后重试。")
     try:
         return _add_dataset(raw, name, owner, reference=reference, reference_purpose=reference_purpose,
-                            keep_dataset_id=keep_dataset_id)
+                            keep_dataset_id=keep_dataset_id, stopped=stopped)
     finally:
         dataset_parse_slot.release()
 
 
-def _add_dataset(raw, name, owner, *, reference=False, reference_purpose="diagnostic", keep_dataset_id=None):
+def _add_dataset(raw, name, owner, *, reference=False, reference_purpose="diagnostic", keep_dataset_id=None, stopped=None):
     try:
         data = read_csv(raw, name)
     except UnicodeDecodeError as exc:
@@ -173,6 +210,8 @@ def _add_dataset(raw, name, owner, *, reference=False, reference_purpose="diagno
     packed_csv = zlib.compress(raw, level=1)
     identifier = uuid.uuid4().hex
     with lock:
+        if stopped is not None and stopped.is_set():
+            raise HTTPException(409, "当前任务已停止。")
         pinned = {j['dataset_id'] for j in jobs.values() if j.get('status') in {'queued','running'}}
         if keep_dataset_id:
             pinned.add(keep_dataset_id)
@@ -214,7 +253,7 @@ def health():
 
 
 @app.post("/api/datasets")
-async def upload(file: UploadFile = File(...), owner: str = Depends(session), reference: bool = False,
+async def upload(file: UploadFile = File(...), owner: str = Depends(foreground), reference: bool = False,
                  keep_dataset_id: str | None = None, reference_purpose: Literal["diagnostic", "fault"] = "diagnostic"):
     throttle(owner, "upload", 8)
     try:
@@ -223,18 +262,18 @@ async def upload(file: UploadFile = File(...), owner: str = Depends(session), re
         if not (file.filename or "").lower().endswith(".csv"):
             raise HTTPException(422, "请上传 .csv 文件。")
         raw = await read_csv_upload(file)
-        return await run_in_threadpool(add_dataset, raw, Path(file.filename).name, owner,
-                                       reference=reference, reference_purpose=reference_purpose, keep_dataset_id=keep_dataset_id)
+        return await import_dataset(raw, Path(file.filename).name, owner, reference=reference,
+                                    reference_purpose=reference_purpose, keep_dataset_id=keep_dataset_id)
     finally:
         await file.close()
 
 
 @app.post("/api/manuals/import", status_code=202)
-async def import_manual(file: UploadFile = File(...), owner: str = Depends(session)):
+async def import_manual(file: UploadFile = File(...), owner: str = Depends(foreground)):
     throttle(owner, "manual-import", 4)
     raw = await file.read(8 * 1024 * 1024 + 1)
     if len(raw) > 8 * 1024 * 1024:
-        raise HTTPException(413, "请选择不超过 8 MB 的 PDF。")
+        raise HTTPException(413, "请选择不超过 8 MiB 的 PDF。")
     if not raw.startswith(b"%PDF-"):
         raise HTTPException(422, "请选择有效的 PDF 文件。")
     filename = Path((file.filename or "manual.pdf").replace(chr(92), "/")).name[:200]
@@ -247,20 +286,28 @@ def manual_import_status(token: uuid.UUID, owner: str = Depends(session)):
 
 
 @app.post("/api/chat/pdf")
-def extract_chat_pdf(file: UploadFile = File(...), owner: str = Depends(session)):
+async def extract_chat_pdf(file: UploadFile = File(...), owner: str = Depends(foreground)):
     throttle(owner, "chat-pdf", 8)
-    raw = file.file.read(8 * 1024 * 1024 + 1)
+    raw = await file.read(8 * 1024 * 1024 + 1)
     if len(raw) > 8 * 1024 * 1024:
-        raise HTTPException(413, "请选择不超过 8 MB 的 PDF。")
+        raise HTTPException(413, "请选择不超过 8 MiB 的 PDF。")
     if not raw.startswith(b"%PDF-"):
         raise HTTPException(422, "请选择有效的 PDF 文件。")
     with tempfile.TemporaryFile() as output:
         try:
-            subprocess.run(["pdftotext", "-layout", "-enc", "UTF-8", "-l", "41", "-", "-"],
-                           input=raw, stdout=output, stderr=subprocess.DEVNULL, check=True, timeout=20)
+            process = await asyncio.create_subprocess_exec("pdftotext", "-layout", "-enc", "UTF-8", "-l", "41", "-", "-",
+                           stdin=subprocess.PIPE, stdout=output, stderr=subprocess.DEVNULL)
+            try:
+                await asyncio.wait_for(process.communicate(raw), timeout=20)
+                if process.returncode:
+                    raise HTTPException(422, "PDF 无法读取，请检查文件是否损坏或加密。")
+            finally:
+                if process.returncode is None:
+                    process.kill()
+                    await process.wait()
         except FileNotFoundError:
             raise HTTPException(503, "后端需要安装 Poppler 并将 pdftotext 加入 PATH。")
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        except TimeoutError:
             raise HTTPException(422, "PDF 无法读取，请检查文件是否损坏或加密。")
         output.seek(0)
         extracted = output.read(96001)
@@ -276,26 +323,27 @@ def extract_chat_pdf(file: UploadFile = File(...), owner: str = Depends(session)
 
 
 @app.post("/api/reports/pdf")
-def export_pdf(body: ReportRequest, owner: str = Depends(session)):
+async def export_pdf(body: ReportRequest, owner: str = Depends(foreground)):
     # The caller supplies its saved result snapshot: exporting a restored history
     # must not depend on the temporary job/dataset still being in memory.
     throttle(owner, "report", 6)
-    return Response(build_pdf(body), media_type="application/pdf", headers={
+    return Response(await compute("report", body), media_type="application/pdf", headers={
         "Content-Disposition": 'attachment; filename="buck-report.pdf"',
         "Cache-Control": "no-store",
     })
 
 
 @app.post("/api/demo")
-def demo(owner: str = Depends(session)):
+async def demo(owner: str = Depends(foreground)):
     throttle(owner, "upload", 8)
-    return add_dataset((ROOT / "examples" / "plecs_buck_case16a.csv").read_bytes(), "PLECS · Case16A.csv", owner)
+    raw = await asyncio.to_thread((ROOT / "examples" / "plecs_buck_case16a.csv").read_bytes)
+    return await import_dataset(raw, "PLECS · Case16A.csv", owner)
 
 
 @app.post("/api/reports/comparison/pdf")
-def export_comparison_pdf(body: ComparisonReport, owner: str = Depends(session)):
+async def export_comparison_pdf(body: ComparisonReport, owner: str = Depends(foreground)):
     throttle(owner, "report", 6)
-    return Response(build_comparison_pdf(body), media_type="application/pdf",
+    return Response(await compute("comparison_pdf",body), media_type="application/pdf",
                     headers={"Content-Disposition": 'attachment; filename="buck-comparison.pdf"'})
 
 
@@ -321,7 +369,7 @@ async def comparison_parse():
 
 
 @app.post("/api/comparisons/waveform")
-async def comparison_preview(file: UploadFile, mapping: str = Form(max_length=12000), owner: str = Depends(session)):
+async def comparison_preview(file: UploadFile, mapping: str = Form(max_length=12000), owner: str = Depends(foreground)):
     """Compute the archived file's summary without replacing the current experiment's CSV."""
     throttle(owner, "comparison-preview", 30)
     try:
@@ -338,14 +386,14 @@ async def comparison_preview(file: UploadFile, mapping: str = Form(max_length=12
 async def model_reference(file: UploadFile, mapping: str = Form(max_length=12000),
                           parameters: str = Form(max_length=2000), vin: float = Form(gt=0, le=2000),
                           resistance_ohm: float = Form(gt=0.01, le=100000),
-                          frequency_hz: float = Form(ge=100, le=2000000), owner: str = Depends(session)):
+                          frequency_hz: float = Form(ge=100, le=2000000), owner: str = Depends(foreground)):
     throttle(owner, "model-reference", 30)
     try:
         baseline = archive.BaselineParameters.model_validate_json(parameters)
         options = FitOptions(vin=vin, resistance_ohm=resistance_ohm, frequency_hz=frequency_hz)
         async with comparison_parse():
             data, selected = await comparison_wave(file, mapping)
-            return await run_in_threadpool(replay_baseline, data, selected, baseline, options)
+            return await compute("replay", data, selected, baseline, options)
     except (ValueError, ArithmeticError) as exc:
         raise HTTPException(422, str(exc)) from exc
     finally:
@@ -354,13 +402,13 @@ async def model_reference(file: UploadFile, mapping: str = Form(max_length=12000
 
 @app.post("/api/comparisons/diagnose")
 async def compare_uploaded_waves(file_a: UploadFile, file_b: UploadFile, mapping_a: str = Form(max_length=12000),
-                                 mapping_b: str = Form(max_length=12000), owner: str = Depends(session)):
+                                 mapping_b: str = Form(max_length=12000), owner: str = Depends(foreground)):
     throttle(owner, "fault-diagnosis", 12)
     try:
         async with comparison_parse():
             baseline, ref_mapping = await comparison_wave(file_a, mapping_a)
             subject, mapping = await comparison_wave(file_b, mapping_b)
-            return await run_in_threadpool(diagnose_fault, subject, mapping, baseline, ref_mapping)
+            return await compute("fault", subject, mapping, baseline, ref_mapping)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     finally:
@@ -396,20 +444,20 @@ def download_csv(identifier: str, owner: str = Depends(session)):
 
 
 @app.post("/api/fault-diagnosis")
-def fault_diagnosis_route(body: FaultDiagnosisRequest, owner: str = Depends(session)):
+async def fault_diagnosis_route(body: FaultDiagnosisRequest, owner: str = Depends(foreground)):
     throttle(owner, "fault-diagnosis", 12)
     current = get_dataset(body.dataset_id, owner)
     reference = get_dataset(body.reference_dataset_id, owner)
     try:
-        return diagnose_fault(current, body.mapping, reference, body.reference_mapping)
+        return await compute("fault", current, body.mapping, reference, body.reference_mapping)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 
 
 @app.post("/api/analyze")
-def analyze_route(body: AnalysisRequest, owner: str = Depends(session)):
+async def analyze_route(body: AnalysisRequest, owner: str = Depends(foreground)):
     try:
-        return analyze(get_dataset(body.dataset_id, owner), body.mapping)
+        return await asyncio.to_thread(analyze, get_dataset(body.dataset_id, owner), body.mapping)
     except ValueError as exc:
         raise HTTPException(422, str(exc))
 
@@ -435,24 +483,49 @@ def start_fit(body: FitRequest, owner):
             if removable:
                 del jobs[removable]
         identifier = uuid.uuid4().hex
-        jobs[identifier] = {"owner": owner, "created": time.time(), "status": "queued", "stage": "queued",
+        worker = Worker()
+        jobs[identifier] = {"owner": owner, "created": time.time(), "status": "queued", "stage": "queued", "worker": worker,
                             "dataset_snapshot": {"filename": dataset.name, "sha256": dataset.sha256},
                             "dataset_id": body.dataset_id, "config": body.model_dump(), "result": None, "error": None}
     def execute():
+        def stop_training_clock(job):
+            started = job.pop("training_started", None)
+            if started is not None:
+                job["training_elapsed_s"] = round(time.perf_counter() - started, 3)
+
         def finish(**updates):
             with lock:
                 finished = time.time()
-                jobs[identifier].update(created=finished, **updates)
+                job = jobs.get(identifier)
+                if not job or job["status"] == "cancelled":
+                    return
+                stop_training_clock(job)
+                if updates.get("result") is not None and "training_elapsed_s" in job:
+                    updates["result"]["training_elapsed_s"] = job["training_elapsed_s"]
+                job.update(created=finished, **updates)
+                job.pop("worker", None)
                 if body.dataset_id in datasets:
                     datasets[body.dataset_id]["created"] = finished
         def progress(stage):
             with lock:
-                jobs[identifier]["stage"] = stage
+                job = jobs.get(identifier)
+                if not job or job["status"] != "running":
+                    return
+                if stage == "pann_training":
+                    if "training_started" not in job:
+                        job["training_started"] = time.perf_counter()
+                else:
+                    stop_training_clock(job)
+                job["stage"] = stage
         with lock:
+            if jobs.get(identifier, {}).get("status") != "queued":
+                return
             jobs[identifier]["status"] = "running"
         try:
-            result = identify(dataset, body.mapping, body.options, progress=progress)
+            result = worker.run("identify", dataset, body.mapping, body.options, progress=progress)
             finish(status="complete", stage="complete", result=result)
+        except Stopped:
+            return
         except Exception as exc:
             # No raw stack traces / server paths in API responses.
             error = str(exc) if isinstance(exc, ValueError) else "辨识计算失败，请查看后端日志并检查输入条件。"
@@ -467,12 +540,13 @@ def start_fit(body: FitRequest, owner):
         # A rejected submission must not leave a permanent queued task behind.
         with lock:
             jobs[identifier].update(status="failed", stage="failed", error="辨识任务未能启动，请稍后重试。")
+            jobs[identifier].pop("worker", None)
         raise HTTPException(503, "辨识任务未能启动，请稍后重试。")
     return {"job_id": identifier, "status": "queued"}
 
 
 @app.post("/api/identify", status_code=202)
-def fit_route(body: FitRequest, owner: str = Depends(session)):
+async def fit_route(body: FitRequest, owner: str = Depends(foreground)):
     throttle(owner, "fit", 6)
     return start_fit(body, owner)
 
@@ -488,6 +562,39 @@ def active_job(owner: str = Depends(session)):
     return {"job": None}
 
 
+@app.post("/api/tasks/stop")
+async def stop_current_tasks(owner: str = Depends(session), x_task_batch: uuid.UUID | None = Header(None)):
+    """Stop work owned by this conversation, even if a submission response was lost."""
+    with lock:
+        if x_task_batch:
+            stopped_batches[owner, x_task_batch] = time.time() + TTL
+        workers = []
+        for job in jobs.values():
+            if job["owner"] != owner or "worker" not in job:
+                continue
+            started = job.pop("training_started", None)
+            if started is not None:
+                job["training_elapsed_s"] = round(time.perf_counter() - started, 3)
+            job.update(status="cancelled", stage="cancelled", created=time.time())
+            workers.append((job, job["worker"]))
+    requests = list(foreground_tasks.get(owner, ()))
+    for task in requests:
+        task.cancel()
+    agents = agent_tasks.stop_active(owner)
+    manuals = manual_import.stop_active(owner)
+    direct = list(direct_simulations.get(owner, ()))
+    for stopped in direct:
+        stopped.set()
+    external = plecs_bridge.cancel_work(owner) + len(direct)
+    await asyncio.gather(*(asyncio.to_thread(worker.stop) for _, worker in workers))
+    if agents or manuals or requests:
+        await asyncio.gather(*agents, *manuals, *requests, return_exceptions=True)
+    with lock:
+        for job, _ in workers:
+            job.pop("worker", None)
+    return {"status": "stopped", "external_plecs_unconfirmed": external}
+
+
 @app.get("/api/jobs/{identifier}")
 def get_job(identifier: str, owner: str = Depends(session)):
     with lock:
@@ -495,6 +602,9 @@ def get_job(identifier: str, owner: str = Depends(session)):
         if not job or job["owner"] != owner:
             raise HTTPException(404, "任务不存在或已过期。")
         return {"job_id": identifier, "status": job["status"], "stage": job.get("stage"),
+                "elapsed_s": max(0., time.time() - job["created"]) if job["status"] in ("queued", "running") else None,
+                "training_elapsed_s": (round(time.perf_counter() - job["training_started"], 3)
+                                       if "training_started" in job else job.get("training_elapsed_s")),
                 "result": job["result"], "error": job["error"],
                 "pwm_reconstruction": job.get("pwm_reconstruction")}
 
@@ -571,9 +681,9 @@ def bridge_claim(owner: str = Depends(session), x_bridge_token: str = Header(...
 
 
 @app.post('/api/bridge/heartbeat')
-def bridge_heartbeat(owner: str = Depends(session), x_bridge_token: str = Header(...)):
+def bridge_heartbeat(owner: str = Depends(session), x_bridge_token: str = Header(...), job_id: uuid.UUID | None = None):
     try:
-        return plecs_bridge.heartbeat(owner,x_bridge_token)
+        return plecs_bridge.heartbeat(owner,x_bridge_token, job_id.hex if job_id else None)
     except ValueError:
         raise HTTPException(401, 'Invalid bridge credential')
 
@@ -635,7 +745,7 @@ def set_plecs_settings(body: PlecsSettings, request: Request, owner: str = Depen
 
 
 @app.post("/api/chat")
-async def chat_route(body: ChatRequest, request: Request, owner: str = Depends(session)):
+async def chat_route(body: ChatRequest, request: Request, owner: str = Depends(foreground)):
     return await chat_runner(request, owner)(body)
 
 
@@ -714,7 +824,18 @@ async def run_chat(body, *, owner, host, origin):
                         output = await plecs_bridge.dispatch(owner,payload)
                     else:
                         settings = plecs_local.settings(owner)
-                        output = await run_in_threadpool(plecs_execution.execute,owner,payload)
+                        if name == "run_plecs_experiment":
+                            stopped = threading.Event()
+                            direct_simulations[owner].add(stopped)
+                            try:
+                                output = await asyncio.to_thread(plecs_execution.execute,owner,payload,stopped)
+                            finally:
+                                stopped.set()
+                                direct_simulations[owner].discard(stopped)
+                                if not direct_simulations[owner]:
+                                    direct_simulations.pop(owner, None)
+                        else:
+                            output = await run_in_threadpool(plecs_execution.execute,owner,payload)
                 except (ValueError,OSError) as exc:
                     output = {'status':'failed','error':str(exc)}
                 output = connection_outcome(name,output,pending_help,settings.get('executable',''))
@@ -758,7 +879,7 @@ async def run_chat(body, *, owner, host, origin):
                 try:
                     throttle(owner,'diagnostic-controls',6)
                     log_memory('before_diagnostic_controls')
-                    control_cache = await run_in_threadpool(run_controls,data,source,result_id=body.result_id,
+                    control_cache = await compute("diagnostics",data,source,result_id=body.result_id,
                         source_id=source_id,reference=reference_data)
                     if reference_error:
                         control_cache['reference']={'status':'rejected','reason':reference_error}
@@ -769,7 +890,7 @@ async def run_chat(body, *, owner, host, origin):
             if name == "get_waveform_summary":
                 if not body.dataset_id or not body.mapping:
                     return None
-                return compact(analyze(get_dataset(body.dataset_id, owner), body.mapping))
+                return await run_in_threadpool(analyze, get_dataset(body.dataset_id, owner), body.mapping, include_chart=False)
             if name == "get_identification_result":
                 if not body.result_id:
                     return None
@@ -819,7 +940,7 @@ async def run_chat(body, *, owner, host, origin):
 
 
 @app.post('/api/agent/tasks')
-async def start_agent_task(body: ChatRequest, request: Request, owner: str = Depends(session)):
+async def start_agent_task(body: ChatRequest, request: Request, owner: str = Depends(foreground)):
     try:
         return agent_tasks.launch(owner,body,chat_runner(request,owner))
     except ValueError as exc:
@@ -892,7 +1013,7 @@ async def cancel_agent(identifier: str, owner: str = Depends(session)):
 
 
 @app.post('/api/agent/tasks/{identifier}/resume')
-async def resume_agent(identifier: str, request: Request, owner: str = Depends(session)):
+async def resume_agent(identifier: str, request: Request, owner: str = Depends(foreground)):
     current = get_agent_task(identifier,0,owner)
     if current['state'] not in {'interrupted','failed'}:
         raise HTTPException(409,'Only interrupted or failed tasks may be resumed')
@@ -915,7 +1036,7 @@ def copy_analysis(identifier: str, owner: str = Depends(session)):
         stored = datasets.get(source["dataset_id"])
         if not stored or stored["owner"] != owner:
             raise HTTPException(404, "实验结果已过期，无法复制到新对话。请重新辨识后再试。")
-        copied = json.loads(json.dumps(source))
+        copied = json.loads(json.dumps({key: value for key, value in source.items() if key != "worker"}))
         target = str(uuid.uuid4())
         dataset = add_dataset(zlib.decompress(stored["csv_zlib"]), stored["data"].name, target)
         if len(jobs) >= 24:
@@ -948,4 +1069,4 @@ app.include_router(archive.router)
 app.mount("/", StaticFiles(directory=ROOT / "frontend", html=True), name="frontend")
 # Added last so CORS also wraps auth and payload-limit error responses.
 app.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=["GET", "POST", "DELETE"],
-                   allow_headers=[APP_TOKEN_HEADER, "Content-Type", "X-Session-ID", "X-Archive-Key", "X-Archive-Protocol"], allow_credentials=False)
+                   allow_headers=[APP_TOKEN_HEADER, "Content-Type", "X-Session-ID", "X-Task-Batch", "X-Archive-Key", "X-Archive-Protocol"], allow_credentials=False)
