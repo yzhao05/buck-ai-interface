@@ -44,7 +44,7 @@ entry('device-workspace', '导入波形下方的设备工作区',
       'device-workspace-input device-workspace-toggle device-workspace-list device-workspace-restore',
       '哪台设备 工作区 新建设备 切换设备 设备名 workspace device selector',
       '在「导入波形」下方输入设备名称并按 Enter 即可选用这个工作区，也可点击旁边的箭头选择已有设备。'
-      '输入设备名称后直接打开列表也会保存名称。切换设备只更新工作区和记录列表；在对比视图中选择 A、B 后读取波形。要继续使用该设备最近的 CSV，可点击「加载上次波形」。之后上传的 CSV 和完成的参数辨识归入所选设备，供同一私有档案中的设备对比使用。旧记录归入默认工作区。', 'frontend/device-workspaces.js')
+      '输入设备名称后直接打开列表也会选用该名称。托管页面从同一私有归档恢复已同步的设备；刷新时先恢复当前会话，其余设备随后补入下拉列表。切换设备后，可点「加载上次波形」恢复该设备最近的 CSV。之后上传的 CSV 和完成的辨识归入所选设备。没有设备标记的旧记录归入默认工作区。', 'frontend/device-workspaces.js')
 entry('device-comparison', '波形与辨识结果对比：选择参考与待测记录',
       'comparison-mode baseline-save baseline-reload compare-method compare-wave-a compare-wave-b compare-run-a compare-run-b compare-reference-source compare-healthy-reference compare-diagnose compare-conclusion compare-explain compare-export compare-pdf compare-json',
       '两次结果对比 设备 波形叠加 参数趋势 健康 感性容性衰退 器件短路 开路 人工判定 解释 导出 comparison waveform overlay results',
@@ -147,11 +147,12 @@ entry('conversation-search', '会话检索 / 填写检索问题 / 查看消息�
       '会话检索面板显示可检索消息，填写检索问题只在空输入框放入带省略号模板，不自动发送；替换主题后发送。Agent可检索本会话记录、分片读取长文并引用原文。回答旁来源箭头展开/收起来源，查看消息定位原消息，片段不代表全文已读。此功能与数值实验记录不同。', 'frontend/analyses.js')
 MAINTENANCE_GUIDE = {
     'zh': (
-        '1. 左侧“导入波形”先选择设备工作区，把待测 CSV 拖入“拖入 PLECS CSV”或点击选文件，原文件最大 32 MiB。'
-        '历史文件用“加载内置实验示例”旁的下拉箭头选择。已有待测数据时直接核对“信号与单位映射”；'
+        '1. 在左侧“导入波形”的“设备工作区”输入设备名并按 Enter，或用箭头选择已有设备。托管页面刷新后从同一私有归档恢复已同步的工作区。'
+        '把待测 CSV 拖入“拖入 PLECS CSV”或点击选文件，原文件最大 32 MiB。'
+        '如已上传，点“加载内置实验示例”旁的“选择历史 CSV”箭头，选择当前设备的文件；未做过辨识也可以选。已有待测数据时直接核对“信号与单位映射”；'
         '检查时间、电感电流、输出电压和单位。故障检测还需把实际门极列映射为 PWM；修改后点“应用并检查数据”。'
         '2. 手册可选，每份 PDF 最大 8 MiB。聊天框下方“添加附件”→“添加 PDF”，选厂家 PDF，输入具体问题并发送，例如请按料号列出额定值、测试条件和页码。'
-        '普通 PDF 附件提取文本，扫描页或曲线可补发截图。若要整理手册供项目复用，在同一菜单选“用 OpenAI 整理手册并存入共享知识库”；'
+        '普通 PDF 问答最多支持 40 页、提取文本 24000 字符。长手册可只导出相关页，扫描页或曲线可附截图。若要整理手册供项目复用，在同一菜单选“用 OpenAI 整理手册并存入共享知识库”；'
         '选择 PDF 即启动共享导入，需后端已连接 OpenAI。在聊天框上方查看手册导入进度和保存结果；× 可收起该记录。'
         '需要拟合前检查时，切换右栏到“波形与辨识结果”，在“波形观测”旁点“分析波形”。可疑波形会打开对比页供排查，检查本身不会启动训练。'
         '3. 用当前待测 CSV 直接检测：在右侧对比页底部展开“器件故障检测”，点“选择健康参考 CSV”。'
@@ -162,11 +163,12 @@ MAINTENANCE_GUIDE = {
         '需要中止时，展开“Agent 任务进度与恢复”。“终止 Agent 任务”只停止助手；“停止当前任务”同时停止本会话的训练、后续计划和手册导入。界面先解锁，以随后显示的后台确认状态为准。'
     ),
     'en': (
-        '1. In Import waveforms, select the Device workspace. Drop the subject CSV on Drop a PLECS CSV, or click to browse. The original CSV can be up to 32 MiB. '
-        'For a previous upload, open the arrow beside Load built-in example. If the subject is loaded, go to Signals & units. '
+        '1. In Import waveforms, enter a name in Device workspace and press Enter, or use the arrow to choose an existing device. On reload, the hosted app restores synced workspaces from the same private archive. '
+        'Drop the subject CSV on Drop a PLECS CSV, or click to browse. The original CSV can be up to 32 MiB. '
+        'For a previous upload, click the Choose a previous CSV arrow beside Load built-in example. Pick a file for the current device, including one you have never used for identification. If the subject is loaded, go to Signals & units. '
         'Check time, inductor current, output voltage and units. For fault detection map the measured gate column to PWM; after edits click Apply & check data. '
         '2. A manual is optional. Each PDF can be up to 8 MiB. Below the chat input, select Add attachment → Add PDF, choose the manufacturer PDF, then send a question asking for the part number, ratings, test conditions and page numbers. '
-        'Chat PDF attachments use extracted text; attach a screenshot for scanned pages or plots. For project-wide reuse choose Import manual into shared knowledge base with OpenAI in the same menu. '
+        'Chat PDF attachments support up to 40 pages and 24,000 extracted characters. Export the relevant pages from a longer manual, or attach screenshots of scanned pages and plots. For project-wide reuse choose Import manual into shared knowledge base with OpenAI in the same menu. '
         'Selecting the PDF starts the shared import and requires an OpenAI connection on the backend. Follow Manual import progress above the input. The × hides that record. '
         'For a pre-fit check, switch the right panel to Waveforms & results and click Analyze waveform beside the waveform heading. A suspected issue opens the comparison view for investigation. The check does not start training. '
         '3. To check the currently imported subject, open Component fault detection at the bottom of the comparison view and click Choose healthy reference CSV. '
@@ -175,7 +177,7 @@ MAINTENANCE_GUIDE = {
         '4. For an explanation or report, select Reference waveform A and Test waveform B above, or two identification results for the same method. '
         'To include the A/B fault check, select two original CSVs with mapped gate PWM, confirm that A is healthy with matching conditions and click Check for fault signatures. '
         'Ask the agent to explain and Export comparison report use the selected comparison records. The separate check at the bottom does not populate that comparison. '
-        'To stop work, expand the Agent progress panel. Stop Agent task ends the assistant task. Stop current tasks also stops training, pending plan steps and manual imports for this conversation. Controls unlock immediately; check the subsequent backend acknowledgement.'
+        'To stop work, expand Agent task progress and recovery. Stop Agent task ends the assistant task. Stop current tasks also stops training, pending plan steps and manual imports for this conversation. Controls unlock immediately; check the subsequent backend acknowledgement.'
     ),
 }
 

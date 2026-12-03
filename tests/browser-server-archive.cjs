@@ -122,6 +122,47 @@ const {chromium} = require('../.tmp/browser/node_modules/playwright-core');
       clearTimeout(archiveTimer);
     });
     assert(pendingIds.every(id=>records.has(id)),'All batches reached the server');
+    // This is a hosted page: a newly named device must survive a reload from
+    // the private archive even with no CSV or fit attached to the device.
+    await page.locator('#new-chat').click();
+    await page.waitForFunction(old=>activeConversation.id!==old,id);
+    const deviceOwner=await page.evaluate(()=>activeConversation.id);
+    const picker=page.locator('#device-workspace-input');
+    await picker.fill('pann');await picker.press('Enter');
+    await page.waitForFunction(()=>BuckDevices.current().id==='pann');
+    await page.evaluate(()=>synchronizeArchive({verify:true}));
+    assert(records.get(deviceOwner).record.device_catalog.names.includes('pann'));
+    assert.equal(records.get(deviceOwner).record.fields['device-workspace-value'],'pann');
+    const other=crypto.randomUUID();
+    records.set(other,{revision:String(++revision),record:{id:other,updated:Date.now()+1000,meta_updated:Date.now(),
+      fields:{'device-workspace-value':'bench 2'},device_catalog:{names:['bench 2'],waves:[],jobs:{}},
+      messages:[],experiments:[],file_epoch:0,attachment:null,draft:''}});
+    const savedPath='**/api/archive/conversations/'+deviceOwner+'?*';
+    await page.route(savedPath,route=>route.fulfill({status:503,json:{detail:'retry this record'}}));
+    await page.reload();await ready();
+    assert.equal(await page.evaluate(()=>archivePreferredId),deviceOwner);
+    const syncStatus=page.locator('#sync-status');
+    assert.match(await syncStatus.textContent(),/服务器归档同步未完成/);
+    await page.locator('#language-toggle').click();
+    assert.match(await syncStatus.textContent(),/Server archive sync is incomplete/);
+    await page.unroute(savedPath);
+    let resumeRead;
+    const holdRead=new Promise(resolve=>{resumeRead=resolve;});
+    const pendingRead=page.waitForRequest(req=>new URL(req.url()).pathname==='/api/archive/conversations/'+other);
+    await page.route('**/api/archive/conversations/'+other+'?*',async route=>{
+      await holdRead;
+      await route.fallback();
+    });
+    await page.evaluate(()=>synchronizeArchive({background:true,currentFirst:true}));
+    await page.waitForFunction(()=>BuckDevices.current().id==='pann');
+    assert.equal(await page.evaluate(()=>activeConversation.id),deviceOwner);
+    await page.locator('#device-workspace-toggle').click();
+    const menu=page.locator('#device-workspace-list');
+    assert(await menu.getByRole('option',{name:'pann',exact:true}).isVisible());
+    await pendingRead;
+    resumeRead();
+    await menu.getByRole('option',{name:'bench 2',exact:true}).waitFor();
+    assert.equal(await picker.inputValue(),'pann');
     assert.deepEqual(errors,[]);
     console.log('Hosted archive verified: failed upload, legacy migration, local cleanup and reload.');
   } finally { await browser.close(); }

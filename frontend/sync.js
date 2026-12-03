@@ -38,6 +38,19 @@ function archiveCanonical(value) {
     ? Object.fromEntries(Object.keys(item).sort().map(key=>[key,normalize(item[key])])) : item;
   return JSON.stringify(normalize(value));
 }
+function matchesArchiveBootstrap(record) {
+  if (!record || !archiveBootstrapSnapshot) return false;
+  const wire=wireRecord(record);
+  if (archiveCanonical(wire)===archiveBootstrapSnapshot) return true;
+  // Health negotiation can change the default method after the blank form
+  // was saved. Treat only this automatic change as part of initialization.
+  const initial=JSON.parse(archiveBootstrapSnapshot);
+  if (initial.fields?.["fit-method"]!=="pann" || wire.fields?.["fit-method"]!=="weighted_integral" ||
+      !$("fit-method").querySelector('[value="pann"]').disabled) return false;
+  initial.fields["fit-method"]="weighted_integral";
+  initial.meta_updated=wire.meta_updated;
+  return archiveCanonical(initial)===archiveCanonical(wire);
+}
 function archiveProgress(done,total,stage,label="") {
   syncStatus(`同步进度 ${done}/${total}：${stage}${label ? " · "+label : ""}`);
 }
@@ -169,7 +182,7 @@ async function reconcileFiles(record, remoteFiles, {verify=false,receipt={},prog
   return {missing,files:archiveFileStamp([...local.values()]),verifiedFiles};
 }
 async function synchronizeArchive({preferRemote=false,background=false,currentFirst=false,verify=false}={}) {
-  const batch=taskBatch;
+  const syncTask=taskBatch;
   clearTimeout(archiveTimer);archiveTimer=null;
   if (!archiveEnabled || !state.connected) return;
   archiveVerifyPending ||= verify;
@@ -177,7 +190,7 @@ async function synchronizeArchive({preferRemote=false,background=false,currentFi
   if (!serverArchiveOnly() && background && archiveEditorActive()) {deferArchiveSync(preferRemote);return;}
   if (archiveRunning) { archiveAgain=true;archivePreferRemote ||= preferRemote;return; }
   if (!(serverArchiveOnly() && background) && (historyLocked() || document.getElementById("circuit-dialog")?.open || !document.getElementById("csv-library-menu").hidden)) { archivePreferRemote ||= preferRemote;scheduleArchiveSync(); return; }
-  preferRemote ||= archivePreferRemote;
+  preferRemote ||= archivePreferRemote || archiveBootstrap;
   archiveDeferred=false;archivePreferRemote=false;
   editedDuringArchive.clear();
   archiveRunning=true; archiveApplying=true; archiveBackground=background;
@@ -185,6 +198,7 @@ async function synchronizeArchive({preferRemote=false,background=false,currentFi
   // Explicit sync / initial recovery may still reconcile the visible UI.
   state.syncBusy=!background; controls();
   const previousId=activeConversation?.id;
+  const preferred=(preferRemote && archivePreferredId) || previousId;
   const before=activeConversation ? JSON.stringify(wireRecord(activeConversation)) : "";
   let missing=false, failed=false, reopened=false, deferred=false, retained=false;
   function pauseForActiveTask() {
@@ -204,22 +218,18 @@ async function synchronizeArchive({preferRemote=false,background=false,currentFi
     const ids=new Set([...conversationCache.keys(),...remoteIds.keys()]);
     for (const key of Object.keys(localStorage)) if (key.startsWith(conversationPrefix+"deleted:")) ids.add(key.slice((conversationPrefix+"deleted:").length));
     // Do not publish a bootstrap blank conversation when restoring an existing vault.
-    if (preferRemote && archiveBootstrap && remote.conversations.some(item=>!item.deleted) && activeConversation && !activeConversation.messages.length && !activeConversation.draft && !activeConversation.attachment
-        && (!serverArchiveOnly() || archiveCanonical(wireRecord(readConversation(activeConversation.id)))===archiveBootstrapSnapshot)) {
-      ids.delete(activeConversation.id);
-      localStorage.removeItem(conversationPrefix+activeConversation.id);
-      conversationCache.delete(activeConversation.id);
-      archiveUncommitted.delete(activeConversation.id);
-    }
-    const preferred=(preferRemote && archivePreferredId) || previousId;
+    const blankBootstrap=preferRemote && archiveBootstrap && remote.conversations.some(item=>!item.deleted) &&
+      activeConversation?.id===previousId && previousId && !remoteIds.has(previousId) &&
+      matchesArchiveBootstrap(readConversation(previousId));
+    if (blankBootstrap) ids.delete(previousId);
     const continuing=background && !verify && !preferRemote && archiveBatchTail;
-    const batch=continuing ? [...archiveBatchTail].filter(id=>ids.has(id)) : [...ids];
+    const pendingIds=continuing ? [...archiveBatchTail].filter(id=>ids.has(id)) : [...ids];
     archiveBatchTail=null;
-    const ordered=batch.sort((a,b)=>Number(b===preferred)-Number(a===preferred) || (remoteIds.get(b)?.updated || 0)-(remoteIds.get(a)?.updated || 0));
+    const ordered=pendingIds.sort((a,b)=>Number(b===preferred)-Number(a===preferred) || (remoteIds.get(b)?.updated || 0)-(remoteIds.get(a)?.updated || 0));
     let done=0, visited=0, foregroundHandled=false;
     const versioned=remote.conversations.every(item=>item.deleted || item.revision);
     for (const id of ordered) {
-      batch.controller.signal.throwIfAborted();
+      syncTask.controller.signal.throwIfAborted();
       // Release initial recovery after one conversation; the rest resumes with receipts.
       if ((currentFirst && foregroundHandled) || (background && versioned && !verify && done>=5)) {
         archiveBatchTail=new Set(ordered.slice(visited));
@@ -327,24 +337,32 @@ async function synchronizeArchive({preferRemote=false,background=false,currentFi
       }
       await new Promise(resolve=>setTimeout(resolve,0));
     }
+    // Keep the placeholder and preferred ID through failed reads. Discard it only
+    // once a saved conversation is available and the user has not edited it.
+    if (blankBootstrap && activeConversation?.id===previousId && foregroundHandled &&
+        matchesArchiveBootstrap(readConversation(previousId))) {
+      localStorage.removeItem(conversationPrefix+previousId);
+      conversationCache.delete(previousId);
+      archiveUncommitted.delete(previousId);
+    }
     archiveBootstrap=false; archivePreferredId=null;
     // A new audit requested during an ordinary sync belongs to the next pass.
     if (!deferred && verify) archiveVerifyPending=false;
     if (!deferred) archiveLastSuccess=Date.now();
     syncStatus(retained ? "已同步，部分旧记录未能核对，仍保留在浏览器中。" : deferred ? "当前会话已处理，其余备份正在后台继续…" : missing ? "对话与实验记录已同步；部分 CSV 两端均无有效副本，请重新上传。" : archiveAgain ? "本轮同步完成，新修改将继续备份。" : archivePersistent ? "对话、实验记录和 CSV 已同步" : (serverArchiveOnly() ? "已写入服务器，但尚未确认持久存储。请检查服务器挂载。" : "已同步。后端尚未确认归档目录使用持久存储，重启后可能需要从浏览器恢复。"));
   } catch(error) {
-    if (batch!==taskBatch) return;
+    if (syncTask!==taskBatch) return;
     failed=true;
-    syncStatus((serverArchiveOnly() ? "服务器尚未保存，请保持页面打开。连接恢复后会重试：" : "同步未完成，本地数据保留；连接恢复后会重试：")+error.message);
+    syncStatus((serverArchiveOnly() ? "服务器归档同步未完成。请保持页面打开，连接恢复后会重试。\n" : "同步未完成，本地数据保留；连接恢复后会重试：")+error.message);
   } finally {
-    if (batch!==taskBatch) return;
+    if (syncTask!==taskBatch) return;
     state.syncBusy=false;
     try {
       // A later file/network failure must not leave already-merged metadata
       // behind an old editor, whose next input would overwrite the newer copy.
       renderHistory();
       if (!background || (preferRemote && previousId && !conversationCache.has(previousId) && activeConversation?.id===previousId)) {
-        let active=conversationCache.get(previousId);
+        let active=conversationCache.get(previousId) || conversationCache.get(preferred);
         if (!active) active=[...conversationCache.values()].sort((a,b)=>b.updated-a.updated)[0];
         if (active && (active.id!==previousId || JSON.stringify(wireRecord(active))!==before || (!state.dataset && active.attachment))) {
           await openConversation(active.id,false);

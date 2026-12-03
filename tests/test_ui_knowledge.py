@@ -118,8 +118,8 @@ def test_ui_question_does_not_route_or_rewrite_agent_searches(monkeypatch, queri
     assert all(request['tool_choice'] == 'auto' for request in requests)
 
 @pytest.mark.parametrize("language,labels", [
-    ("zh", ("导入波形", "32 MiB", "8 MiB", "添加 PDF", "用 OpenAI 整理手册并存入共享知识库", "分析波形", "选择健康参考 CSV", "导出对比报告", "终止 Agent 任务", "停止当前任务")),
-    ("en", ("Import waveforms", "32 MiB", "8 MiB", "Add PDF", "Import manual into shared knowledge base with OpenAI", "Analyze waveform", "Choose healthy reference CSV", "Export comparison report", "Stop Agent task", "Stop current tasks")),
+    ("zh", ("导入波形", "设备工作区", "Enter", "32 MiB", "选择历史 CSV", "8 MiB", "添加 PDF", "40 页", "24000", "用 OpenAI 整理手册并存入共享知识库", "分析波形", "选择健康参考 CSV", "导出对比报告", "终止 Agent 任务", "停止当前任务")),
+    ("en", ("Import waveforms", "Device workspace", "Enter", "32 MiB", "Choose a previous CSV", "8 MiB", "Add PDF", "40 pages", "24,000", "Import manual into shared knowledge base with OpenAI", "Analyze waveform", "Choose healthy reference CSV", "Export comparison report", "Stop Agent task", "Stop current tasks")),
 ])
 @pytest.mark.parametrize("status", ["no_csv", "csv_loaded", "pwm_mapped"])
 def test_maintenance_walkthrough_uses_current_csv_status_and_ui_steps(monkeypatch, status, language, labels):

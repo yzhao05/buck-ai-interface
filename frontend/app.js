@@ -2045,7 +2045,7 @@ $("settings-form").onsubmit=async event=>{
     const codeChanged=!backendChanged && nextCode && nextCode!==archiveKey;
     if ((backendChanged || codeChanged) && serverArchiveOnly() && [...archiveUncommitted].some(id=>{
       const r=readConversation(id);
-      return r && archiveCanonical(wireRecord(r))!==archiveBootstrapSnapshot;
+      return r && !matchesArchiveBootstrap(r);
     })) throw new Error("请先同步当前档案，再切换服务器或恢复码。");
     submission=++settingsSubmission;
     if(backendChanged || codeChanged)persistConversation();

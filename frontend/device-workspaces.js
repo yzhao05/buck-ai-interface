@@ -103,20 +103,31 @@ window.BuckDevices = (() => {
     input().setAttribute("aria-expanded","false");
   }
   function deviceNames() {
-    return ["", ...new Set(sources().flatMap(r=>[...(catalog(r).names || []),r.fields?.["device-workspace-value"],
+    const records=sources();
+    const synced=activeConversation && conversationCache.get(activeConversation.id);
+    if (synced && synced!==activeConversation && !savedValue(conversationPrefix+"deleted:"+synced.id)) records.push(synced);
+    return ["", ...new Set(records.flatMap(r=>[...(catalog(r).names || []),r.fields?.["device-workspace-value"],r.attachment?.device,
       ...(catalog(r).waves || []).map(w=>w.device),...Object.values(catalog(r).jobs || {})]).filter(Boolean))];
+  }
+  function refreshOptions() {
+    const menu=$("device-workspace-list"), names=new Set(deviceNames());
+    const existing=new Map(Array.from(menu.children,option=>[option.value,option]));
+    for (const [name,option] of existing) if (!names.has(name)) option.remove();
+    for (const name of names) {
+      let option=existing.get(name);
+      if (!option) {
+        option=document.createElement("button");option.type="button";option.value=name;
+        option.setAttribute("role","option");option.onclick=()=>void switchTo(name);
+        menu.append(option);
+      }
+      option.textContent=label(name);option.setAttribute("aria-selected",String(name===selected()));
+    }
   }
   function openList() {
     if (!activeConversation || historyLocked()) return;
     if (!input().disabled && input().value!==selected()) void switchTo(input().value);
-    const menu=$("device-workspace-list");menu.replaceChildren();
-    for (const name of deviceNames()) {
-      const option=document.createElement("button");
-      option.type="button";option.setAttribute("role","option");option.setAttribute("aria-selected",String(name===selected()));
-      option.textContent=label(name);option.onclick=()=>void switchTo(name);
-      menu.append(option);
-    }
-    menu.hidden=false;
+    refreshOptions();
+    $("device-workspace-list").hidden=false;
     $("device-workspace-toggle").setAttribute("aria-expanded","true");input().setAttribute("aria-expanded","true");
   }
   function refresh() {
@@ -128,6 +139,7 @@ window.BuckDevices = (() => {
     restoreButton.disabled=locked;
     if (scope!==lastScope || !$("device-workspace-picker").contains(document.activeElement)) input().value=selected();
     if (scope!==lastScope || locked) closeList();
+    else if (!$("device-workspace-list").hidden) refreshOptions();
     const inventory=JSON.stringify(sources().map(r=>[r.id,r.updated,r.file_epoch,r.experiments?.length,
       catalog(r).waves?.length,r.meta_updated,r.experiments?.at(-1)?.updated]));
     if (scope!==lastScope || inventory!==lastInventory) {
