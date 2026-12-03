@@ -339,6 +339,7 @@ function controls() {
   $("csv-file").disabled = waiting;
   $("clear-data").disabled = waiting;
   $("send-chat").disabled = waiting || !state.connected || !activeConversation;
+  $("open-maintenance").disabled = waiting || !activeConversation;
   $("delete-chat").disabled = waiting;
   $("new-chat").disabled = waiting;
   document.querySelectorAll(".history-item").forEach(button => button.disabled = waiting);
@@ -1349,23 +1350,25 @@ async function applyIdentificationAction(action, context) {
   const started=await startFit({fromChat:true,executionSelection:action.execution_selection});
   return prefix+" "+(started?.job_id ? tr("辨识任务已提交，进度与结果将在右侧显示。") : tr("未能启动实验：")+tr(started?.error || "请检查当前任务和输入设置。"));
 }
-async function sendMessage(value, {analysisRequest=false,deviceComparison=null,signal}={}) {
+async function sendMessage(value, {analysisRequest=false,deviceComparison=null,maintenanceGuide=null,signal}={}) {
+  const standaloneContext=deviceComparison ? {device_comparison:deviceComparison} :
+    maintenanceGuide ? {maintenance_guide:maintenanceGuide} : null;
   signal?.throwIfAborted();
   const language=window.BuckI18n.language;
-  const images=deviceComparison ? [] : chatImages();
-  const pdf = analysisRequest || deviceComparison ? null : chatPdf();
+  const images=standaloneContext ? [] : chatImages();
+  const pdf = analysisRequest || standaloneContext ? null : chatPdf();
   const text = value.trim() || (pdf ? tr("请分析此 PDF 附件。") : images.length ? tr("请分析这些图片。") : ""); if (!text || historyLocked() || !activeConversation) return;
   if (!state.connected) { window.alert("Backend is not connected. Please connect to the backend and try again."); return; }
   const currentOnly=analysisRequest;
   const targetResultId=state.resultId;
   if(currentOnly && (!state.result || !targetResultId)){notice("当前显示结果已变化或不可用，请在右侧重新选择要分析的已保存结果后再试。");return;}
-  const corpus=currentOnly || deviceComparison ? [] : conversationMessages(readConversation(activeConversation.id));
+  const corpus=currentOnly || standaloneContext ? [] : conversationMessages(readConversation(activeConversation.id));
   const analysisMeta=currentOnly ? analysisDescriptor() : null;
   // Read-only analysis belongs to the displayed completed run, not unsubmitted form edits.
-  const analyzeResult = !deviceComparison && Boolean(state.result);
+  const analyzeResult = !standaloneContext && Boolean(state.result);
   const analysisMapping = analyzeResult ? state.result.mapping : state.mapping;
   let fitOptions;
-  if (!deviceComparison) {
+  if (!standaloneContext) {
     try { fitOptions = analyzeResult ? structuredClone(state.result.options) : options(); } catch { /* Invalid form drafts do not block chat. */ }
   }
   state.chatBusy = true;
@@ -1374,24 +1377,24 @@ async function sendMessage(value, {analysisRequest=false,deviceComparison=null,s
   try {
     controls();
     $("conversation-panel").classList.remove("is-empty");
-    if (!deviceComparison) $("chat-input").value = "";
+    if (!standaloneContext) $("chat-input").value = "";
     $("chat-messages").querySelector(".welcome").hidden = true; $("chat-messages").querySelector(".suggestions").hidden = true;
     const displayText=pdf ? text+"\n\n📎 "+pdf.name : text;
     const userArticle=message("user", displayText,"",images);
-    const previousHistory = currentOnly || deviceComparison ? [] : readConversation(activeConversation.id).messages.filter(m=>m.mode!=="请求未完成")
+    const previousHistory = currentOnly || standaloneContext ? [] : readConversation(activeConversation.id).messages.filter(m=>m.mode!=="请求未完成")
       .slice(-10).map(m=>({role:m.role,content:m.content.slice(0,8000),...(m.images?.length?{images:m.images}:{})}));
     const requestMessage=rememberMessage("user", displayText, analysisMeta ? {analysis_request:analysisMeta} : null,"",images);
-    if (!currentOnly && !deviceComparison) workspaceContext={request_id:requestMessage.id,
+    if (!currentOnly && !standaloneContext) workspaceContext={request_id:requestMessage.id,
       scope:BuckDevices.current().scope,comparison:BuckWorkspaceCommands.selection(),conversation:activeConversation.id};
     if(pdf)$("chat-pdf").value="";
-    if (!deviceComparison) setChatImages([]);
+    if (!standaloneContext) setChatImages([]);
     persistConversation();
     userArticle.dataset.messageId=requestMessage.id;
     finishPending = startPendingReply("正在读取实验上下文…");
     // Restore unanalysed input from UI state. A chat must not discard a displayed
     // result because its source cache expired; execution restores inputs in startFit.
     let datasetAvailable=Boolean(state.dataset);
-    if (!deviceComparison && state.mapping && !analyzeResult) {
+    if (!standaloneContext && state.mapping && !analyzeResult) {
       try { await ensureDatasetAvailable(); } catch (error) { datasetAvailable=false;notice(error.message); }
     }
     if(currentOnly && (!state.result || state.resultId!==targetResultId))throw new Error("当前显示结果已变化或不可用，请在右侧重新选择要分析的已保存结果后再试。");
@@ -1400,7 +1403,7 @@ async function sendMessage(value, {analysisRequest=false,deviceComparison=null,s
     // completed run; backend job/dataset caches can disappear after a restart.
     const savedResult=analyzeResult ? displayedExperiment() : null;
     let actionContext=null;
-    if (!currentOnly && !deviceComparison) {
+    if (!currentOnly && !standaloneContext) {
       try {
         const draftOptions=options({allowIncompleteParasitics:true}), epochInput=$("pann-epochs");
         // Integral mode does not use the hidden epoch field. An unfinished
@@ -1413,9 +1416,9 @@ async function sendMessage(value, {analysisRequest=false,deviceComparison=null,s
         actionContext={request_id:requestMessage.id,options:draftOptions,fingerprint:configurationFingerprint(),catalog,plecs:localPlecsConfig()};
       } catch { /* Invalid drafts remain a form validation error. */ }
     }
-    if (!deviceComparison) { try { await syncPlecsConfig(); } catch (error) { notice(error.message); } }
+    if (!standaloneContext) { try { await syncPlecsConfig(); } catch (error) { notice(error.message); } }
     const common={message:text,...($("chat-mode").value==="gpt-6.1-terra"?{chat_model:"gpt-6.1-terra"}:{}),reasoning_mode:$("reasoning-mode").value,language};
-    const response = await window.BuckHarness.request(deviceComparison ? {...common,device_comparison:deviceComparison} :
+    const response = await window.BuckHarness.request(standaloneContext ? {...common,...standaloneContext} :
       {...common,images,...(pdf ? {pdf} : {}),history:previousHistory,current_result_analysis:currentOnly,circuit_filename:$("controller-image-name").value,
       workspace_context:workspaceContext ? BuckWorkspaceCommands.catalog(requestMessage.id) : undefined,
       ui_context:actionContext ? {request_id:actionContext.request_id,options:actionContext.options,pwm_source_setting:$('pwm-source').value,

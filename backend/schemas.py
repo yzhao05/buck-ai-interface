@@ -439,6 +439,7 @@ class ChatPdf(StrictModel):
 class ChatRequest(StrictModel):
     workspace_context: WorkspaceContext | None = None
     device_workspace: str = Field(default='', max_length=100)
+    maintenance_guide: Literal["no_csv", "csv_loaded", "pwm_mapped"] | None = None
     device_comparison: DeviceComparison | None = None
     chat_model: Literal["deepseek", "gpt-6.1-terra"] = "deepseek"
     pdf: ChatPdf | None = None
@@ -482,6 +483,11 @@ class ChatRequest(StrictModel):
 
     @model_validator(mode="after")
     def truth_matches_result(self):
+        if self.maintenance_guide and (self.device_comparison or self.workspace_context or self.ui_context or self.current_result_analysis
+                or self.identification_enabled or self.enable_diagnostic_controls or self.dataset_id or self.result_id or self.saved_result
+                or self.mapping or self.ground_truth or self.diagnostic_reference or self.images or self.pdf or self.history
+                or self.conversation_messages or self.experiments or self.result_library or self.analysis_history):
+            raise ValueError("A maintenance walkthrough uses only the current CSV status.")
         if self.workspace_context and (self.device_comparison or self.current_result_analysis or self.workspace_context.device != self.device_workspace):
             raise ValueError("Workspace commands require a general chat in the selected device.")
         if self.device_comparison and (self.identification_enabled or self.current_result_analysis or self.ui_context

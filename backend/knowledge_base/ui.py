@@ -145,9 +145,41 @@ entry('experiment-history', '已保存实验', 'experiment-history experiment-ru
 entry('conversation-search', '会话检索 / 填写检索问题 / 查看消息来源', 'analysis-history compare-analyses',
       '会话检索 填写检索问题 展开检索来源 收起检索来源 查看消息 全文 片段 search conversation sources',
       '会话检索面板显示可检索消息，填写检索问题只在空输入框放入带省略号模板，不自动发送；替换主题后发送。Agent可检索本会话记录、分片读取长文并引用原文。回答旁来源箭头展开/收起来源，查看消息定位原消息，片段不代表全文已读。此功能与数值实验记录不同。', 'frontend/analyses.js')
+MAINTENANCE_GUIDE = {
+    'zh': (
+        '1. 左侧“导入波形”先选择设备工作区，把待测 CSV 拖入“拖入 PLECS CSV”或点击选文件。'
+        '历史文件用“加载内置实验示例”旁的下拉箭头选择。已有待测数据时直接核对“信号与单位映射”；'
+        '检查时间、电感电流、输出电压和单位。故障检测还需把实际门极列映射为 PWM；修改后点“应用并检查数据”。'
+        '2. 手册可选。聊天框下方“添加附件”→“添加 PDF”，选厂家 PDF，输入具体问题并发送，例如请按料号列出额定值、测试条件和页码。'
+        '普通 PDF 附件提取文本，扫描页或曲线可补发截图。若要整理手册供项目复用，在同一菜单选“用 OpenAI 整理手册并存入共享知识库”；'
+        '选择 PDF 即启动导入，可在聊天框上方查看进度和保存结果。'
+        '3. 用当前待测 CSV 直接检测：在右侧对比页底部展开“器件故障检测”，点“选择健康参考 CSV”。'
+        '两份记录须同电路、同初态、同工况，从启动开始，有实际门极 PWM 和故障前健康波形。核对健康参考的四列及单位，点“对比波形并检测故障”查看异常时刻和候选原因。'
+        '4. 需要对比解释或报告时，在上方选本设备的“参考波形 A”和“待测波形 B”，或选同一辨识方法的两条结果。'
+        '要把 A/B 的故障检测结论用于对比，选两份含实际 PWM 的原始 CSV，核实并勾选 A 健康且初态、工况相同后，点“检测波形差异原因”。'
+        '“让 Agent 解释对比结果”和“导出对比报告”使用上方选中的对比记录，底部独立检测的参考文件与结论不会自动带入。'
+    ),
+    'en': (
+        '1. In Import waveforms, select the Device workspace. Drop the subject CSV on Drop a PLECS CSV, or click to browse. '
+        'For a previous upload, open the arrow beside Load built-in example. If the subject is loaded, go to Signals & units. '
+        'Check time, inductor current, output voltage and units. For fault detection map the measured gate column to PWM; after edits click Apply & check data. '
+        '2. A manual is optional. Below the chat input, select Add attachment → Add PDF, choose the manufacturer PDF, then send a question asking for the part number, ratings, test conditions and page numbers. '
+        'Chat PDF attachments use extracted text; attach a screenshot for scanned pages or plots. For project-wide reuse choose Import manual into shared knowledge base with OpenAI in the same menu. '
+        'Selecting the PDF starts the import; follow progress and the save result above the input. '
+        '3. To check the currently imported subject, open Component fault detection at the bottom of the comparison view and click Choose healthy reference CSV. '
+        'Both runs must match in circuit, initial state and operating conditions, start at power-up and contain measured gate PWM and healthy pre-event samples. '
+        'Check the four reference columns and units, then click Compare waveforms and detect faults to see the estimated onset and candidate causes. '
+        '4. For an explanation or report, select Reference waveform A and Test waveform B above, or two identification results for the same method. '
+        'To include the A/B fault check, select two original CSVs with mapped gate PWM, confirm that A is healthy with matching conditions and click Check for fault signatures. '
+        'Ask the agent to explain and Export comparison report use the selected comparison records. The separate check at the bottom does not populate that comparison.'
+    ),
+}
+
+entry('maintenance-guide', '进入维护和故障分析：CSV、手册与操作步骤', 'open-maintenance',
+      '维护指南 上传CSV 分析厂家手册 步骤 maintenance walkthrough manual fault analysis', MAINTENANCE_GUIDE['zh'], 'frontend/comparison-view.js')
 entry('chat', 'AI 实验助手：输入、发送与快捷提问', 'chat-input send-chat chat-form chat-context chat-mode',
-      '提问 发送 快捷 理解我的仿真波形 分析误差 规划下一步 电容寿命 chat send prompt',
-      '发送键左侧的聊天模型菜单可选择 DeepSeek 或 GPT-6.1 Terra。从下一条消息起使用所选模型，浏览器按后端地址记住选择。输入最多4000字符；发送箭头或Enter提交，Shift+Enter换行。欢迎区三个快捷问题会直接发送相应问题，不只是填入输入框。上下文标签表示关联数据。工具由Agent按问题与已有证据选择，不强制检索；执行辨识、改参数、仿真须依据明确请求。')
+      '提问 发送 快捷 理解我的仿真波形 分析误差 规划下一步 进入维护和故障分析 chat send prompt maintenance fault analysis',
+      '发送键左侧的聊天模型菜单可选择 DeepSeek 或 GPT-6.1 Terra。从下一条消息起使用所选模型，浏览器按后端地址记住选择。输入最多4000字符；发送箭头或Enter提交，Shift+Enter换行。欢迎区前两个快捷问题直接发送给助手。第三个按钮“进入维护和故障分析”打开当前设备的波形与辨识结果对比视图；同时向当前聊天助手请求分步操作指南；已导入待测数据时会展开器件故障检测。上下文标签表示关联数据。工具由Agent按问题与已有证据选择，不强制检索；执行辨识、改参数、仿真须依据明确请求。')
 entry('reasoning', '回答模式：快速 / 思考', 'reasoning-mode',
       '快速模式 思考模式 reasoning thinking fast low high',
       '默认使用思考模式。DeepSeek 快速模式关闭思考，思考模式开启思考。GPT-6.1 Terra 快速模式使用轻度推理（low），思考模式使用高强度推理（high）。都可使用同一工具目录，应用不限制每条回答的耗时、费用和模型调用次数，输出长度由模型服务决定。不是计算方法，也不会切换PANN/积分。模式随会话保存。费用元数据保留在会话记录中，不在回答下方展示；它是本轮本地USD估算，不是DeepSeek账户账单或每日花费，不能与平台显示的人民币金额直接比较。完整响应按服务商返回的用量估算费用；DeepSeek 默认采用对应模型高峰价格，Terra 使用 OpenAI 标准价格，缓存输入单独计价。')

@@ -40,9 +40,9 @@ def test_all_html_and_generated_circuit_controls_have_help():
     circuit = (ROOT / 'frontend/circuit.js').read_text(encoding='utf-8').split('let draftImage')[0]
     generated = {'circuit-' + key for key in re.findall(r'\["([\w-]+)",', circuit)}
     assert generated <= documented
-    # The anonymous controls are three quick prompts, settings submit, and
+    # The anonymous controls are two quick prompts, settings submit, and
     # two details panels. Make additions visible rather than silently ignored.
-    assert len(parser.anonymous) == 6
+    assert len(parser.anonymous) == 5
     assert len({doc['id'] for doc in UI_DOCUMENTS}) == len(UI_DOCUMENTS)
     for doc in UI_DOCUMENTS:
         assert all((ROOT / source).is_file() for source in doc['implementation_sources'])
@@ -116,3 +116,28 @@ def test_ui_question_does_not_route_or_rewrite_agent_searches(monkeypatch, queri
         output = json.loads(requests[index + 1]['messages'][-1]['content'])
         assert output['documents'] == retrieve(query, count)
     assert all(request['tool_choice'] == 'auto' for request in requests)
+
+@pytest.mark.parametrize("language,labels", [
+    ("zh", ("导入波形", "添加 PDF", "选择健康参考 CSV", "导出对比报告")),
+    ("en", ("Import waveforms", "Add PDF", "Choose healthy reference CSV", "Export comparison report")),
+])
+@pytest.mark.parametrize("status", ["no_csv", "csv_loaded", "pwm_mapped"])
+def test_maintenance_walkthrough_uses_current_csv_status_and_ui_steps(monkeypatch, status, language, labels):
+    from test_agent_knowledge import fake_provider, no_execution
+    requests = fake_provider(monkeypatch, [{"role": "assistant", "content": "Open Import waveforms."}])
+    reply = asyncio.run(chat.answer(ChatRequest(message="Guide me", language=language, maintenance_guide=status), no_execution))
+    assert reply["mode"] == "deepseek"
+    call = requests[0]
+    context = json.loads(call["messages"][1]["content"].split("：", 1)[1])
+    assert context == {"analysis_scope": "maintenance_guide", "csv_status": status}
+    prompt = call["messages"][0]["content"]
+    guide = prompt.split("already been analyzed.\n", 1)[1]
+    positions = [guide.index(label) for label in labels]
+    assert positions == sorted(positions)
+    assert {tool["function"]["name"] for tool in call["tools"]} == {"search_knowledge", "list_knowledge", "read_knowledge"}
+
+
+@pytest.mark.parametrize("extra", [{"pdf": {"name": "manual.pdf", "text": "draft"}}, {"dataset_id": "old"}, {"identification_enabled": True}])
+def test_maintenance_walkthrough_rejects_unrelated_inputs(extra):
+    with pytest.raises(ValueError, match="only the current CSV status"):
+        ChatRequest(message="Guide me", maintenance_guide="no_csv", **extra)

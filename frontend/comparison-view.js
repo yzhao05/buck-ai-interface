@@ -506,6 +506,25 @@ document.addEventListener("DOMContentLoaded", () => {
   for(const action of ["diagnose","explain","export"]) input(action).addEventListener("click",()=>void execute(action));
   get("comparison-panel").addEventListener("change",()=>{selectionRevision++;});
   mode.addEventListener("change",()=>{selectionRevision++;setMode();});
+  get("open-maintenance").addEventListener("click", () => {
+    showWaveform();
+    if (!active()) {
+      mode.value="compare";
+      mode.dispatchEvent(new Event("change"));
+    }
+    const fault=get("fault-panel");
+    if (fault.hidden) mode.focus();
+    else {
+      fault.open=true;
+      fault.querySelector("summary").focus();
+    }
+    if (!state.connected) {
+      notice(tr("已打开维护和故障分析。请连接后端后再次点击入口，获取操作指南。"));
+      return;
+    }
+    const csvStatus=state.dataset ? (state.mapping?.pwm ? "pwm_mapped" : "csv_loaded") : "no_csv";
+    void sendMessage(tr("请指导我上传 CSV、分析器件手册，并一步步使用维护和故障分析。"), {maintenanceGuide:csvStatus});
+  });
   document.addEventListener("buck-device-change",syncRecords);
   document.addEventListener("buck-language-change",()=>{
     invalidateActions();
