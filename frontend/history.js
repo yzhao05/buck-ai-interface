@@ -24,7 +24,7 @@ async function archiveCurrentCsv(file = null, signal) {
   try {
     const scope = csvScope(), dataset = state.dataset;
     if (state.deviceWaveSource) {
-      state.csvFile=file || state.csvFile || await historicalCsvFile({...state.deviceWaveSource,prefix:conversationPrefix},signal);
+      state.csvFile=file || state.csvFile || await historicalCsvFile({...state.deviceWaveSource,prefix:conversationPrefix,scope:BuckDevices.current().scope},signal);
       return;
     }
     if (!file) {
@@ -44,21 +44,28 @@ async function archiveCurrentCsv(file = null, signal) {
 }
 async function ensureDatasetAvailable() {
   if (!state.dataset) return;
-  try { await api(`/api/datasets/${state.dataset.dataset_id}`); return; }
-  catch (error) { if (error.status !== 404) throw error; }
-  const previous = state.dataset;
+  const previous=state.dataset, scope=BuckDevices.current().scope, epoch=activeConversation.file_epoch || 0;
+  const checkContext=()=>{
+    if (scope!==BuckDevices.current().scope || previous!==state.dataset || epoch!==(activeConversation.file_epoch || 0))
+      throw new Error("会话、数据或设置已变化，本次操作未应用。请按当前界面重新发送指令。");
+  };
+  try { await api(`/api/datasets/${previous.dataset_id}`); checkContext(); return; }
+  catch (error) { checkContext(); if (error.status !== 404) throw error; }
   let blob = state.csvFile;
-  if (!blob && state.deviceWaveSource) blob=await historicalCsvFile({...state.deviceWaveSource,prefix:conversationPrefix});
+  if (!blob && state.deviceWaveSource) blob=await historicalCsvFile({...state.deviceWaveSource,prefix:conversationPrefix,scope});
   if (!blob) {
     try { blob = (await window.BuckAttachments.load(csvScope(), previous.sha256, activeConversation.file_epoch || 0))?.blob; }
     catch { /* Report a recoverable attachment error below. */ }
   }
-  const corrupt=blob && await csvDigest(blob)!==previous.sha256;
-  if (!blob || corrupt) blob=await recoverCsvFromArchive(previous);
+  try { if (blob && await csvDigest(blob)!==previous.sha256) blob=null; } catch { blob=null; }
+  checkContext();
+  if (!blob) blob=await recoverCsvFromArchive(previous);
+  checkContext();
   if (!blob) throw new Error("暂时无法从浏览器或后端恢复 CSV。请检查连接并重试同步；若两端均无有效副本，请重新上传原文件。");
   ui($("job-status"), "正在从历史会话恢复 CSV…");
   const form = new FormData(); form.append("file", blob, previous.filename);
   const uploaded = await api("/api/datasets", {method:"POST", body:form});
+  checkContext();
   if (uploaded.sha256 !== previous.sha256) throw new Error("恢复后的 CSV 与原文件不一致，请重新上传。");
   state.dataset = uploaded; state.csvFile = blob;
   invalidateResult();

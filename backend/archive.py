@@ -251,8 +251,23 @@ class ArchiveStore:
                 raise HTTPException(507,"Backend archive storage quota exceeded")
             db.execute("INSERT OR REPLACE INTO files VALUES(?,?,?,?,?,?)",(owner,identifier,epoch,sha,filename[:150],raw))
 
-    def file(self, owner, identifier, sha):
+    @staticmethod
+    def file_generation(db, owner, identifier):
+        row = db.execute("""SELECT deleted, coalesce(json_extract(payload,'$.file_epoch'),0) AS epoch
+                            FROM conversations WHERE owner=? AND id=?""", (owner, identifier)).fetchone()
+        if row is None:
+            raise HTTPException(404, "Archive conversation not found")
+        return {"deleted": bool(row["deleted"]), "epoch": row["epoch"]}
+
+    def file(self, owner, identifier, sha, epoch=None):
         with self.connect() as db:
+            if epoch is not None:
+                db.execute("BEGIN")
+                generation = self.file_generation(db, owner, identifier)
+                if generation["deleted"] or generation["epoch"] > epoch:
+                    raise HTTPException(410, "Archived CSV was cleared or deleted")
+                if generation["epoch"] != epoch:
+                    raise HTTPException(404, "Archived CSV generation not found")
             row = db.execute("SELECT raw FROM files WHERE owner=? AND id=? AND sha=?",(owner,identifier,sha)).fetchone()
             if row is None: raise HTTPException(404,"Archived CSV not found")
             if hashlib.sha256(row["raw"]).hexdigest()!=sha: raise HTTPException(409,"Archived CSV checksum failed")
@@ -331,5 +346,12 @@ async def save_file(identifier: UUID, sha: str, epoch: int, file: UploadFile = F
 
 
 @router.get("/conversations/{identifier}/files/{sha}")
-def get_file(identifier: UUID, sha: str, account=Depends(owner)):
-    return Response(store.file(account,str(identifier),sha),media_type="text/csv",headers={"Cache-Control":"no-store"})
+def get_file(identifier: UUID, sha: str, epoch: int | None = None, account=Depends(owner)):
+    return Response(store.file(account,str(identifier),sha,epoch),media_type="text/csv",headers={"Cache-Control":"no-store"})
+
+
+@router.get("/conversations/{identifier}/file-generation")
+def get_file_generation(identifier: UUID, response: Response, account=Depends(owner)):
+    response.headers["Cache-Control"] = "private, no-store"
+    with store.connect() as db:
+        return store.file_generation(db, account, str(identifier))

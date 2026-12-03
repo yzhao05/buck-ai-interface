@@ -646,6 +646,7 @@ window.BuckI18n = (() => {
     "正在读取历史 CSV…": "Loading previous CSV files…",
     "部分历史文件暂时无法查询，已显示可找到的 CSV；请检查连接后重试。": "Some history files could not be checked. Available CSVs are shown; check your connection and retry.",
     "当前设备中，内容相同的 CSV 只显示一次。": "Identical CSV content is listed once per device.",
+    "仅有上传记录，尚未找到文件副本": "Upload recorded; no file copy found yet",
     "暂无历史 CSV，上传后会自动加入此列表。": "No previous CSV files yet. Uploaded files will appear here.",
     "历史 CSV 列表读取失败，请稍后重试。": "Could not load the CSV history. Please retry.",
     "此 CSV 所属会话已删除或数据已清除，请重新选择。": "This conversation was deleted or its files were cleared. Choose another CSV.",

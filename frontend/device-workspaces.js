@@ -160,7 +160,7 @@ window.BuckDevices = (() => {
     try {
       const source=wave.conversationId!==activeConversation.id ? {conversationId:wave.conversationId,epoch:wave.epoch,
         sha256:wave.sha256,filename:wave.filename,mapping:wave.mapping} : null;
-      const outcome=await importData(null, signal=>historicalCsvFile({...wave,prefix:conversationPrefix},signal),wave.mapping,source);
+      const outcome=await importData(null, signal=>historicalCsvFile({...wave,prefix:conversationPrefix,scope:current().scope},signal),wave.mapping,source);
       if (!outcome?.dataset) return;
       const run=listRuns().find(item=>item.conversationId===activeConversation?.id &&
         item.dataset.sha256===wave.sha256 && mapKey(item.result.mapping)===mapKey(wave.mapping));

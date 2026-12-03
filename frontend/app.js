@@ -574,7 +574,7 @@ async function importData(file = null, resolveFile = null, confirmedMapping = nu
   ui($("job-status"), "正在读取并检查数据…");
   const status = $("csv-import-status");
   status.hidden = false;
-  ui(status,"正在读取并检查数据…");
+  ui(status,resolveFile ? "正在从历史会话恢复 CSV…" : "正在读取并检查数据…");
   const {signal, timer} = startCsvDeadline();
   let stage = "读取 CSV 失败";
   try {

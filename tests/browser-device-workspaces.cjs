@@ -85,7 +85,24 @@ function sample(name,offset) {
       try {await BuckDevices.loadWave(wave.id);return "loaded";} catch(error){return error.message;}
     });
     await pendingRequest;
+    // Let a historical CSV read finish only after the device changes.
+    await page.evaluate(async()=>{
+      const {entries}=await historicalCsvEntries();
+      const first=entries.find(row=>row.filename==="a-first.csv"), load=BuckAttachments.load;
+      let release;
+      const delayed=new Promise(resolve=>{release=resolve;});
+      BuckAttachments.load=async(...args)=>{
+        const copy=await load(...args);
+        await delayed;
+        return copy;
+      };
+      window.releaseHistoricalRead=release;
+      window.pendingHistoricalRead=historicalCsvFile(first).then(()=>"loaded",error=>error.message)
+        .finally(()=>{BuckAttachments.load=load;});
+    });
     await choose("B"); assert.deepEqual(await names(),[]);
+    assert.match(await page.evaluate(()=>{window.releaseHistoricalRead();return window.pendingHistoricalRead;}),
+      /会话、数据或设置已变化|changed/i);
     releasePreview();
     assert.match(await latePreview,/所选波形已不可用|waveform is no longer available/i);
     await page.unroute(previewUrl);

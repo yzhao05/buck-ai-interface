@@ -42,6 +42,25 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   assert.equal(await page.locator('#file-name').textContent(),'first.csv');
   assert(await page.locator('#chart-container').isVisible());
   await page.locator('#sync-now').click();await ready();
+  // The most recent upload can outlive its bytes. An older browser copy must load
+  // without querying a full conversation or attempting the missing file download.
+  const recovery=await page.evaluate(async ({sha,destination})=>{
+    const {entries}=await historicalCsvEntries();
+    const entry=entries.find(row=>row.sha256===sha), requests=[];
+    const load=BuckAttachments.load, request=archiveRequest, activeFile=state.csvFile;
+    try {
+      state.csvFile=null;
+      const broken={blob:{arrayBuffer:async()=>{throw new Error('Unreadable local file');}}};
+      BuckAttachments.load=(scope,...args)=>scope===conversationPrefix+destination ? broken : load(scope,...args);
+      archiveRequest=(path,options)=>{requests.push(path);return request(path,options);};
+      // A copy can arrive after the menu inventory was taken.
+      for (const item of [entry,...entry.alternatives]) item.localCopy=false;
+      const recovered=await historicalCsvFile(entry);
+      return {sha:await csvDigest(recovered),requests};
+    } finally {BuckAttachments.load=load;archiveRequest=request;state.csvFile=activeFile;}
+  },{sha:source.sha,destination});
+  assert.equal(recovery.sha,source.sha);
+  assert.deepEqual(recovery.requests,[`/conversations/${source.id}/file-generation`]);
   // Remove both local source blobs: the menu must still discover the old,
   // no-longer-attached first file from the server archive.
   await page.evaluate(async source=>{clearTimeout(archiveTimer);archiveApplying=true;await BuckAttachments.remove(source.prefix+source.id);},source);
@@ -49,14 +68,28 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   await openMenu();
   assert.equal(await page.locator('.csv-library-item').count(),3,'Unique uploads survive an unavailable archive index');
   assert.equal(await first().count(),1,'The same CSV is only listed once across conversations');
+  assert.match(await page.locator('#csv-library-status').innerText(),/暂时无法查询/);
+  assert.doesNotMatch(await page.locator('#csv-library-list').innerText(),/尚未找到文件副本/);
   await closeMenu();
   await page.unroute('**/api/archive/csv-inventory');
+  // An upload receipt can remain even if neither store has the file.
+  await page.route('**/api/archive/csv-inventory',async route=>{
+    const response=await route.fetch(), inventory=await response.json();
+    inventory.conversations=inventory.conversations.filter(c=>c.id!==source.id);
+    await route.fulfill({json:inventory});
+  },{times:1});
+  const absent=page.locator(`.csv-library-item[data-sha256="${variantSha}"]`);
+  await openMenu();assert.match(await absent.innerText(),/尚未找到文件副本/);
+  await page.route('**/files/'+variantSha+'?epoch=0',route=>route.fulfill({status:404,json:{detail:'Archived CSV not found'}}),{times:1});
+  await absent.click();await ready();
+  assert.equal(await page.evaluate(()=>state.dataset.sha256),source.sha);
+  assert.match(await page.locator('#notice-text').textContent(),/重新上传原文件/);
   await openMenu();assert.equal(await page.locator('.csv-library-item').count(),3);
   assert.equal(await page.locator('.csv-library-item strong').filter({hasText:'first.csv'}).count(),2);
   assert.match(await page.locator(`.csv-library-item[data-sha256="${variantSha}"] small`).innerText(),new RegExp(variantSha.slice(0,8)));
   // A stale preferred source must not shadow the valid identical copy.
   assert.equal(await first().getAttribute('data-conversation-id'),destination);
-  const lookup='**/api/archive/conversations/'+destination+'?verify=false';
+  const lookup='**/api/archive/conversations/'+destination+'/file-generation';
   await page.route(lookup,route=>route.fulfill({json:{deleted:true}}),{times:1});
   const recovered=page.waitForResponse(r=>r.url().includes('/'+source.id+'/files/'+source.sha));
   await first().click();await recovered;await ready();

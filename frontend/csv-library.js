@@ -8,16 +8,22 @@ function closeCsvLibrary() {
   $("toggle-csv-library").setAttribute("aria-expanded", "false");
   $("toggle-csv-library").disabled=historyLocked() || !activeConversation;
 }
+function currentCsvBlob(id, epoch, sha) {
+  if (activeConversation?.id===id && (activeConversation.file_epoch || 0)===epoch &&
+      !state.deviceWaveSource && state.dataset?.sha256===sha) return state.csvFile;
+  return null;
+}
 async function historicalCsvEntries({includeRemote=true}={}) {
     const prefix=conversationPrefix, {scope,id:device}=BuckDevices.current();
     renderHistory();
     const records = new Map(conversationCache);
     const remote = new Map();
-    let incomplete = false;
+    let incomplete = false, remoteListed = false;
     if (includeRemote && archiveEnabled && state.connected) {
       try {
         const inventory=await archiveRequest("/csv-inventory");
         for (const row of inventory.conversations) remote.set(row.id,row);
+        remoteListed=true;
       } catch { incomplete=true; }
     }
     const ids = new Set([...records.keys(), ...remote.keys()]);
@@ -38,11 +44,16 @@ async function historicalCsvEntries({includeRemote=true}={}) {
       const add = file=>{
         if (/^[a-f0-9]{64}$/.test(file?.sha256) && typeof file.filename === "string") files.set(file.sha256, file);
       };
+      const remoteCopies=new Set((currentServer?.files || []).map(file=>file.sha256));
+      const localCopies=new Set();
+      let localListed=true;
       for (const file of currentServer?.files || []) add(file);
       for (const upload of waves) add(upload);
       try {
-        for (const file of await BuckAttachments.list(prefix+record.id)) if ((file.epoch || 0)===epoch) add(file);
-      } catch { incomplete = true; }
+        for (const file of await BuckAttachments.list(prefix+record.id)) if ((file.epoch || 0)===epoch) {
+          add(file); localCopies.add(file.sha256);
+        }
+      } catch { localListed=false; incomplete=true; }
       const attached = record.attachment;
       if (attached?.dataset && (attached.csvEpoch || 0)===epoch) {
         ownership.add(attached.dataset.sha256);
@@ -53,7 +64,10 @@ async function historicalCsvEntries({includeRemote=true}={}) {
         }
       }
       return [...files.values()].filter(file=>deviceUploads.has(file.sha256) || (!device && !ownership.has(file.sha256))).map(file=>({conversationId:record.id, epoch, prefix, scope,
-        fromInventory:Boolean(currentServer), sha256:file.sha256, filename:deviceUploads.get(file.sha256)?.filename || file.filename,
+        fromInventory:Boolean(currentServer),
+        localCopy:currentCsvBlob(id,epoch,file.sha256) ? true : (localListed ? localCopies.has(file.sha256) : undefined),
+        remoteCopy:remoteListed ? remoteCopies.has(file.sha256) : undefined,
+        sha256:file.sha256, filename:deviceUploads.get(file.sha256)?.filename || file.filename,
         updated:Math.max(record.updated || 0, currentServer?.updated || 0)}));
     }));
     if(scope!==BuckDevices.current().scope)throw new Error("会话、数据或设置已变化，本次操作未应用。请按当前界面重新发送指令。");
@@ -83,6 +97,8 @@ async function toggleCsvLibrary() {
       const name = document.createElement("strong");name.textContent=entry.filename;
       const detail = document.createElement("small");
       detail.textContent=new Date(entry.updated).toLocaleString(window.BuckI18n.language==="en" ? "en-GB" : "zh-CN")+" · "+entry.conversationId.slice(0,8)+" · SHA-256 "+entry.sha256.slice(0,8);
+      if ([entry,...entry.alternatives].every(s=>s.localCopy===false && s.remoteCopy===false))
+        detail.textContent+=" · "+tr("仅有上传记录，尚未找到文件副本");
       button.append(name,detail);
       button.onclick=()=>{
         if(historyLocked() || generation!==csvLibraryGeneration || entry.scope!==BuckDevices.current().scope)return;
@@ -97,53 +113,67 @@ async function toggleCsvLibrary() {
   finally { state.busy=false;controls(); }
 }
 async function historicalCsvFile(entry,signal) {
-  let error;
-  for (const source of [entry,...(entry.alternatives || [])]) {
+  const sources=[entry,...(entry.alternatives || [])];
+  const deletedMessage="此 CSV 所属会话已删除或数据已清除，请重新选择。";
+  const missingMessage="暂时无法从浏览器或后端恢复 CSV。请检查连接并重试同步；若两端均无有效副本，请重新上传原文件。";
+  const deadline=performance.now()+CSV_TIMEOUT_MS;
+  const available = source=> {
     signal?.throwIfAborted();
-    if (entry.scope && entry.scope!==BuckDevices.current().scope)
+    if (source.prefix!==conversationPrefix || (source.scope && source.scope!==BuckDevices.current().scope))
       throw new Error("会话、数据或设置已变化，本次操作未应用。请按当前界面重新发送指令。");
-    try {return new File([await historicalCsvBlob(source,signal)],entry.filename,{type:"text/csv"});}
-    catch (failure) {error=failure;}
-  }
-  signal?.throwIfAborted();
-  throw error;
-}
-async function historicalCsvBlob(entry,signal) {
-  const stillAvailable = ()=> {
-    signal?.throwIfAborted();
-    if (entry.scope && entry.scope!==BuckDevices.current().scope)
-      throw new Error("会话、数据或设置已变化，本次操作未应用。请按当前界面重新发送指令。");
-    const record=readConversation(entry.conversationId);
+    const record=readConversation(source.conversationId);
     const epoch=record?.file_epoch || 0;
-    return entry.prefix===conversationPrefix
-      && (record && epoch===entry.epoch || entry.fromInventory && epoch<=entry.epoch)
-      && !savedValue(entry.prefix+"deleted:"+entry.conversationId);
+    return (record && epoch===source.epoch || source.fromInventory && epoch<=source.epoch)
+      && !savedValue(source.prefix+"deleted:"+source.conversationId);
   };
-  if (!stillAvailable()) throw new Error("此 CSV 所属会话已删除或数据已清除，请重新选择。");
-  let blob=null;
-  try { blob=(await BuckAttachments.load(entry.prefix+entry.conversationId,entry.sha256,entry.epoch))?.blob; } catch {}
-  if (blob && await csvDigest(blob)!==entry.sha256) blob=null;
-  if (archiveEnabled && state.connected) {
-    try {
-      const remote=await archiveRequest(`/conversations/${entry.conversationId}?verify=false`,{signal});
-      if (remote.deleted || (remote.record.file_epoch || 0)>entry.epoch) throw new Error("deleted");
-    } catch(error) {
-      if(error.message==="deleted") throw new Error("此 CSV 所属会话已删除或数据已清除，请重新选择。");
-      // A failed metadata check must not prevent use of a valid browser copy.
+  const asFile=blob=>new File([blob],entry.filename,{type:"text/csv"});
+  const remoteSources=[], online=archiveEnabled && state.connected;
+  let lastError=null;
+  for (const source of sources) {
+    if (!available(source)) continue;
+    // Check every known browser copy before spending the import deadline downloading bytes.
+    let blob=currentCsvBlob(source.conversationId,source.epoch,source.sha256);
+    try { if (blob && await csvDigest(blob)!==source.sha256) blob=null; }
+    catch { blob=null; }
+    if (!blob) {
+      try {
+        blob=(await BuckAttachments.load(source.prefix+source.conversationId,source.sha256,source.epoch))?.blob;
+        if (blob && await csvDigest(blob)!==source.sha256) blob=null;
+      } catch { blob=null; }
     }
+    if (!available(source)) continue;
+    if (blob) {
+      if (online) {
+        let generation;
+        try {generation=await archiveRequest(`/conversations/${source.conversationId}/file-generation`,{signal,timeout:4000});}
+        catch {signal?.throwIfAborted();} // A verified browser copy is usable offline.
+        if (generation?.deleted || generation?.epoch>source.epoch) continue;
+      }
+      if (available(source)) return asFile(blob);
+      continue;
+    }
+    remoteSources.push(source);
   }
-  if (!blob && archiveEnabled && state.connected) {
+  remoteSources.sort((a,b)=>Number(Boolean(b.remoteCopy))-Number(Boolean(a.remoteCopy)));
+  for (const [index,source] of remoteSources.entries()) {
+    if (!available(source)) continue;
+    if (!online) {lastError=new Error(missingMessage);break;}
+    const remaining=deadline-performance.now();
+    if (remaining<=0) throw new Error("导入已达到 2 分钟上限。");
+    const timeout=Math.ceil(remaining/(remoteSources.length-index));
+    let blob;
     try {
-      blob=await archiveRequest(`/conversations/${entry.conversationId}/files/${entry.sha256}`,{asBlob:true,timeout:CSV_TIMEOUT_MS,signal});
-      if(await csvDigest(blob)!==entry.sha256)blob=null;
+      blob=await archiveRequest(`/conversations/${source.conversationId}/files/${source.sha256}?epoch=${source.epoch}`,{asBlob:true,timeout,signal});
+      if (await csvDigest(blob)!==source.sha256) throw new Error("后端 CSV 校验失败，同步未完成。");
     } catch (error) {
-      if (error.status !== 404) throw error;
-      blob=null;
+      if (!available(source)) continue;
+      if (error.status===404) lastError??=new Error(missingMessage);
+      else if (error.status!==410) lastError=error;
+      continue;
     }
+    if (available(source)) return asFile(blob);
   }
-  if (!stillAvailable()) throw new Error("此 CSV 所属会话已删除或数据已清除，请重新选择。");
-  if (!blob) throw new Error("暂时无法从浏览器或后端恢复 CSV。请检查连接并重试同步；若两端均无有效副本，请重新上传原文件。");
-  return blob;
+  throw lastError || new Error(deletedMessage);
 }
 // This is an inline disclosure, not a dismiss-on-outside-click popup.
 document.addEventListener("keydown",event=>{

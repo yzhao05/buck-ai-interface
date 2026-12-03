@@ -167,8 +167,12 @@ def test_file_integrity_clear_generation_and_missing_replica(client):
     client.post(url,json=r)
     raw=b"time,current,voltage\r\n0,1,12\r\n";sha=hashlib.sha256(raw).hexdigest()
     file_url=url+"/files/"+sha
+    generation_url=url+"/file-generation"
+    assert client.get(generation_url).json()=={"epoch":0,"deleted":False}
+    assert client.get(generation_url,headers={"X-Archive-Key":"b"*64}).status_code==404
     assert client.post(file_url+"?epoch=0",files={"file":("test.csv",raw)}).status_code==200
     assert client.get(file_url).content==raw
+    assert client.get(file_url+"?epoch=0").content==raw
     import gzip
     compressed = ("test.csv", gzip.compress(raw), "application/vnd.buck.csv+gzip")
     assert client.post(file_url+"?epoch=0", files={"file":compressed}).status_code == 200
@@ -188,7 +192,11 @@ def test_file_integrity_clear_generation_and_missing_replica(client):
     assert client.post(file_url+"?epoch=0",files={"file":("test.csv",raw)}).status_code==409
     assert client.post(url,json=r).json()["record"]["file_epoch"]==300
     assert client.post(file_url+"?epoch=300",files={"file":("test.csv",raw)}).status_code==200
+    assert client.get(file_url+"?epoch=0").status_code==410
+    assert client.get(file_url+"?epoch=300").content==raw
     client.delete(url)
+    assert client.get(generation_url).json()["deleted"]
+    assert client.get(file_url+"?epoch=300").status_code==410
     assert client.get(file_url).status_code==404
 
 

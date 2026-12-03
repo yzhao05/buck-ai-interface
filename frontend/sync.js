@@ -158,7 +158,7 @@ async function reconcileFiles(record, remoteFiles, {verify=false,receipt={},prog
       if (own && other.verified && archivePersistent && current()) await BuckAttachments.acknowledged(own);
     } else if (!valid && other?.valid) {
       progress("下载 CSV",other.filename);
-      const blob=await archiveRequest(`/conversations/${record.id}/files/${sha}`,{asBlob:true,timeout:CSV_TIMEOUT_MS});
+      const blob=await archiveRequest(`/conversations/${record.id}/files/${sha}?epoch=${epoch}`,{asBlob:true,timeout:CSV_TIMEOUT_MS});
       if (await csvDigest(blob)!==sha) throw new Error("后端 CSV 校验失败，同步未完成。");
       if (!current()) return {stale:true};
       const saved=await BuckAttachments.save(scope,sha,other.filename,blob,epoch);
@@ -365,11 +365,14 @@ async function synchronizeArchive({preferRemote=false,background=false,currentFi
 }
 async function recoverCsvFromArchive(dataset) {
   if (!archiveEnabled) return null;
+  const id=activeConversation.id, epoch=activeConversation.file_epoch || 0;
+  const destination=csvScope(), workspace=BuckDevices.current().scope;
+  const current=()=>workspace===BuckDevices.current().scope && (activeConversation.file_epoch || 0)===epoch;
   try {
-    const blob=await archiveRequest(`/conversations/${activeConversation.id}/files/${dataset.sha256}`,{asBlob:true,timeout:CSV_TIMEOUT_MS});
-    if (await csvDigest(blob)!==dataset.sha256) return null;
-    try { if (!serverArchiveOnly()) await BuckAttachments.save(csvScope(),dataset.sha256,dataset.filename,blob,activeConversation.file_epoch || 0); } catch {}
-    return blob;
+    const blob=await archiveRequest(`/conversations/${id}/files/${dataset.sha256}?epoch=${epoch}`,{asBlob:true,timeout:CSV_TIMEOUT_MS});
+    if (await csvDigest(blob)!==dataset.sha256 || !current()) return null;
+    try { if (!serverArchiveOnly()) await BuckAttachments.save(destination,dataset.sha256,dataset.filename,blob,epoch); } catch {}
+    return current() ? blob : null;
   } catch (error) {
     if (error.status===404 || error.status===409) return null;
     throw error;
