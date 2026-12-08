@@ -89,6 +89,9 @@ const {chromium} = require('../.tmp/browser/node_modules/playwright-core');
     response = {mode:'deepseek',answer:'模型说明 [kb:buck-physics]\n\n面板虽已进入（identification_enabled=true）。\n\n| 按钮 | 功能 | 依据 |\n|---|---|---|\n| 连接设置 | 保存地址 | [kb:ui-settings] |\n| 立即同步 | 同步备份 | [kb:ui-sync] |',sources:[{id:'buck-physics',title:'Buck 模型'}],
       retrieved_sources:[{id:'buck-physics',title:'Buck 模型',content:'模型全文'}],
       tool_calls:[{name:'list_knowledge',status:'已执行'},{name:'read_knowledge',status:'已执行'},{name:'search_knowledge',query:'Buck 模型',count:3,status:'已执行'}],job_id:null};
+    const calculation = {name:'calculate_buck_knowledge',formula_id:'buck-dcm-scaling',status:'已执行',
+      parameters:{duty:0.32},input_sources:{duty:'provided_in_call'},results:{after:{output_V:10.6265}}};
+    response.tool_calls.push(calculation,{name:calculation.name,status:'未执行',error:'Unknown formula_id'});
     await ask();
     assert.equal(dialogs.length, 6);
     assert.deepEqual(await page.locator('.message.assistant').last().locator('th').allTextContents(),['按钮','功能']);
@@ -101,7 +104,13 @@ const {chromium} = require('../.tmp/browser/node_modules/playwright-core');
     assert.equal(await page.locator("#reasoning-mode").inputValue(),"fast");
     const toolLog=page.locator('.message.assistant').last().locator('details.tool-execution-log');
     assert.equal(await toolLog.evaluate(log=>log.open),false);
-    await toolLog.locator('summary').click();
+    await toolLog.locator(':scope > summary').click();
+    assert.match(await toolLog.innerText(), /Unknown formula_id/);
+    const receipt=toolLog.locator('details');
+    await receipt.locator('summary').click();
+    assert.deepEqual(JSON.parse(await receipt.locator('pre').textContent()),{
+      parameters:calculation.parameters,input_sources:calculation.input_sources,results:calculation.results,
+    });
     assert.match(await toolLog.innerText(), /Buck 模型/);
     assert.equal(await page.locator('.message.assistant > .message-sources').count(),0);
     assert.deepEqual(await page.evaluate(()=>readConversation(activeConversation.id).messages.at(-1).response.sources),response.sources);
@@ -112,6 +121,7 @@ const {chromium} = require('../.tmp/browser/node_modules/playwright-core');
     await page.locator('#language-toggle').click();
     assert.match(await toolLog.textContent(),/Browse knowledge catalogue/);
     assert.match(await toolLog.textContent(),/Read knowledge documents/);
+    assert.match(await toolLog.textContent(),/View calculation inputs and results/);
     await page.locator('#language-toggle').click();
     assert.doesNotMatch(await page.locator('.message.assistant').last().innerText(),/\[kb:/);
     assert.deepEqual(await page.locator('.message.assistant').last().locator('th').allTextContents(),['按钮','功能']);

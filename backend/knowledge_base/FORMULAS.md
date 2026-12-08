@@ -163,11 +163,13 @@ Iin≈d IL，Pin=Vin Iin，Pout=Vo^2/Rload。
 ```
 
 Vo=dVin 不适用于未稳态启动波形或 DCM。闭环 d 随输出误差变化；不能用初始 12 V 当稳态目标。反馈取电和控制器辅助电源需明确功率边界，不能无条件把总效率设为 100%。
+可调用 calculate_buck_knowledge 核对实测输出与导通区间；read_knowledge 返回参数、单位、调用示例和 Python 源码。区分实际门极占空比与指令占空比。
 
 参考与核对依据：
 
 - [本地 PLECS 模型连接与参数证据](model_evidence.json)
 - [TI SLVA057: Understanding Buck Power Stages](https://www.ti.com/lit/an/slva057/slva057.pdf)
+- [Buck 稳态工况数值核验（Python）](../buck_knowledge_calculations.py)
 
 <a id="buck-ripple-sizing"></a>
 
@@ -213,10 +215,12 @@ M=2/[1+sqrt(1+4K/d^2)]，且 d+δ=d/M<1。
 ```
 
 不能在 DCM 直接使用 M=d；边界公式含实际负载，不是仅凭电感大小判断。反馈支路或恒功率负载存在时应使用其电流模型重新推导。
+可调用 calculate_buck_knowledge 比较电阻或开关频率改变前后的工况，或核对导通区间。read_knowledge 返回参数、单位、调用示例和 Python 源码。题目只给变化倍数时，将示例计算值与实测量分开说明。
 
 参考与核对依据：
 
 - [TI SLVA057: Understanding Buck Power Stages](https://www.ti.com/lit/an/slva057/slva057.pdf)
+- [Buck 稳态工况数值核验（Python）](../buck_knowledge_calculations.py)
 
 <a id="buck-rms-stress"></a>
 

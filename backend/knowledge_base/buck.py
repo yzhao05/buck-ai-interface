@@ -4,7 +4,10 @@ Reference parameters are model definitions, never estimates for an uploaded CSV.
 The numerical identification implementation is unchanged by this corpus.
 """
 
+from ..buck_knowledge_calculations import calculation_specs_for
+
 SOURCES = {
+    "local-buck-calculations": {"title": "Buck 稳态工况数值核验（Python）", "path": "backend/buck_knowledge_calculations.py", "url": None},
     "full-stage-pann": {"title": "完整非理想 PANN 的实测门极回放与联合参数优化", "path": "backend/pann_full_stage.py", "url": None},
     "full-stage-gate": {"title": "联合训练中实测门极翻转时刻的处理", "path": "backend/pann_gate_timing.py", "url": None},
     "full-stage-fit": {"title": "七参数开关电路拟合与可辨识性检查", "path": "backend/full_stage.py", "url": None},
@@ -24,10 +27,15 @@ SOURCES = {
 
 
 def entry(key, title, tags, scope, equations, explanation, source_ids):
-    return {"id": key, "title": title, "tags": tags, "kind": "formula", "url": None,
+    doc = {"id": key, "title": title, "tags": tags, "kind": "formula", "url": None,
             "scope": scope, "equations": equations.strip(), "explanation": explanation.strip(),
             "references": [SOURCES[s] for s in source_ids],
             "content": f"[{key}] {title}\n适用条件：{scope}\n公式：\n{equations.strip()}\n说明：{explanation.strip()}"}
+    calculations = calculation_specs_for(key, include_source=False)
+    if calculations:
+        doc['calculations'] = calculations
+        doc['tags'] += ' ' + ' '.join(recipe['formula_id'] for recipe in calculations)
+    return doc
 
 
 FORMULA_DOCUMENTS = [
@@ -96,8 +104,8 @@ d(Vin-Vo)+(1-d)(-Vo)=0 ⇒ Vo=d Vin。
 IL=Vo/Rload+Isense；无取电近似 IL=Io=Vo/Rload。
 Iin≈d IL，Pin=Vin Iin，Pout=Vo^2/Rload。
 理想且不计反馈耗能：Pin=Pout，η=Pout/Pin=1。""",
-      "Vo=dVin 不适用于未稳态启动波形或 DCM。闭环 d 随输出误差变化；不能用初始 12 V 当稳态目标。反馈取电和控制器辅助电源需明确功率边界，不能无条件把总效率设为 100%。",
-      ["local-plecs", "ti-buck"]),
+      "Vo=dVin 不适用于未稳态启动波形或 DCM。闭环 d 随输出误差变化；不能用初始 12 V 当稳态目标。反馈取电和控制器辅助电源需明确功率边界，不能无条件把总效率设为 100%。\n可调用 calculate_buck_knowledge 核对实测输出与导通区间；read_knowledge 返回参数、单位、调用示例和 Python 源码。区分实际门极占空比与指令占空比。",
+      ["local-plecs", "ti-buck", "local-buck-calculations"]),
 entry("buck-ripple-sizing", "电感、电容纹波与选值 / Ripple and sizing",
       "纹波 选型 选值 电感 电容 容量 ESR ESL 尖峰 三角波 方波 阶跃 ripple sizing delta inductance capacitance spikes triangular waveform",
       "理想 CCM 周期稳态、近似三角电感电流，忽略控制支路的高频负载变化。",
@@ -114,7 +122,7 @@ C≥ΔiL,pp/[8 fs(Δvo,allowed-rC ΔiL,pp)]，分母必须>0。
 电容和 ESR 纹波一般不同时达到峰值，直接相加是预算近似，不是精确波形等式。还需容差、直流偏置、温度、饱和及纹波额定值；阶跃近似仅适用于控制器尚未补偿、iL 近似不变的短时间。波形诊断需核对测量带宽与探头接地，不能仅凭一个峰峰值识别 C 或 ESR。""",
       ["ti-sizing", "ti-ripple", "local-plecs"]),
 entry("buck-dcm", "DCM 变换比与 CCM 边界 / Discontinuous conduction",
-      "dcm ccm bcm 断续 连续 临界 边界 轻载 conduction boundary critical",
+      "dcm ccm bcm 断续 连续 临界 边界 轻载 电阻 开关频率 零电流区间 比例 时长 conduction boundary critical resistance switching frequency zero-current fraction duration scaling",
       "理想非同步 Buck、固定 d、周期稳态、输出近似恒压、无反馈支路负载。",
       """临界 Io,crit=ΔiL,pp/2；Lcrit=Rload(1-d)/(2 fs)。
 CCM：L>Lcrit；边界 L=Lcrit；DCM：L<Lcrit（给定稳态 d、Rload）。
@@ -123,8 +131,8 @@ Ipk=(Vin-Vo)d/(L fs)，δ=d(1-M)/M。
 Io=Ipk(d+δ)/2；K M^2=d^2(1-M)。
 M=2/[1+sqrt(1+4K/d^2)]，且 d+δ=d/M<1。
 第三段比例=1-d-δ；边界 K=1-d，M=d。""",
-      "不能在 DCM 直接使用 M=d；边界公式含实际负载，不是仅凭电感大小判断。反馈支路或恒功率负载存在时应使用其电流模型重新推导。",
-      ["ti-buck"]),
+      "不能在 DCM 直接使用 M=d；边界公式含实际负载，不是仅凭电感大小判断。反馈支路或恒功率负载存在时应使用其电流模型重新推导。\n可调用 calculate_buck_knowledge 比较电阻或开关频率改变前后的工况，或核对导通区间。read_knowledge 返回参数、单位、调用示例和 Python 源码。题目只给变化倍数时，将示例计算值与实测量分开说明。",
+      ["ti-buck", "local-buck-calculations"]),
 entry("buck-rms-stress", "电流 RMS、器件应力与储能 / Electrical stress",
       "rms 应力 峰值 有效值 能量 输入电容 mosfet diode stress energy",
       "理想 CCM，iL 在 Io±Δi/2 之间线性变化，忽略 isense。",

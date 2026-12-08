@@ -5,6 +5,7 @@ from copy import deepcopy
 from collections import Counter
 
 from . import manual_import
+from .buck_knowledge_calculations import calculation_specs_for
 from .knowledge_base.buck import FORMULA_DOCUMENTS
 from .knowledge_base.ui import UI_DOCUMENTS
 from .knowledge_base import manuals, tdk_curve
@@ -86,9 +87,13 @@ def list_knowledge(category='all', offset=0, limit=30, manual_id=None):
     entries = []
     for doc in selected[offset:offset + limit]:
         summary = doc.get('summary') or doc.get('scope') or re.split(r'[。\n]', doc['content'])[0]
-        entries.append({'id': doc['id'], 'title': doc['title'], 'category': _category(doc),
-                        'summary': summary[:240], 'tags': doc['tags'],
-                        **({'manual_id': doc['manual_id']} if doc.get('manual_id') else {})})
+        entry = {'id': doc['id'], 'title': doc['title'], 'category': _category(doc),
+                 'summary': summary[:240], 'tags': doc['tags']}
+        if doc.get('manual_id'):
+            entry['manual_id'] = doc['manual_id']
+        if doc.get('calculations'):
+            entry['calculation_ids'] = [recipe['formula_id'] for recipe in doc['calculations']]
+        entries.append(entry)
     end = offset + len(entries)
     return {'category': category, 'total': len(selected), 'offset': offset, 'count': len(entries),
             'next_offset': end if end < len(selected) else None, 'entries': entries,
@@ -109,6 +114,9 @@ def read_knowledge(ids, dc_current_A=None, x_value=None):
     unique = list(dict.fromkeys(ids))
     by_id, curves = knowledge_index()
     docs = [deepcopy(by_id[key]) for key in unique if key in by_id]
+    for doc in docs:
+        if doc.get('calculations'):
+            doc['calculations'] = calculation_specs_for(doc['id'])
     result = {'count': len(docs), 'documents': docs, 'missing_ids': [key for key in unique if key not in by_id]}
     if x_value is not None:
         if len(unique) != 1 or dc_current_A is not None:
@@ -134,7 +142,7 @@ BROWSE_TOOLS = [
             'additionalProperties': False}}},
     {'type': 'function', 'function': {
         'name': 'read_knowledge',
-        'description': '按精确条目 ID 读取知识全文、适用条件和来源，不经过搜索排名。ID 可来自目录或已读资料；可多次读取以继续查阅，未知 ID 明确返回 missing_ids。',
+        'description': '按精确条目 ID 读取知识全文、适用条件和来源，不经过搜索排名。ID 可来自目录或已读资料；可多次读取以继续查阅，未知 ID 明确返回 missing_ids。可计算的公式还附有调用参数、单位、示例和 Python 实现。',
         'parameters': {'type': 'object', 'properties': {
             'ids': {'type': 'array', 'items': {'type': 'string', 'minLength': 1}, 'minItems': 1, 'maxItems': 8},
             'dc_current_A': {'type': 'number', 'description': 'TDK 470M 原有直流偏置查值，输入单位 A。'},

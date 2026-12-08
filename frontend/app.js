@@ -32,6 +32,7 @@ const state = { dataset: null, csvFile: null, mapping: null, summary: null, resu
 const fmt = (value, digits = 4) => Number.isFinite(value) ? Number(value.toPrecision(digits)).toString() : "—";
 const tools = {search_conversation:"检索会话记录", read_conversation_message:"读取历史消息", get_waveform_summary:"读取波形统计", flag_waveform_issue:"标记波形待排查", get_identification_result:"读取辨识结果", get_experiment_history:"读取实验历史", get_analysis_history:"读取历史分析", start_identification:"启动物理辨识", search_knowledge:"检索专业资料", list_knowledge:"浏览知识目录", read_knowledge:"读取知识全文", read_image_curve:"读取图片曲线"};
 tools.run_diagnostic_controls="运行参数与初值对照";
+tools.calculate_buck_knowledge="计算 Buck 公式";
 tools.read_workspace_catalog="读取工作区记录";
 tools.operate_workspace="操作工作台";
 tools.read_experiment_results="读取所选历史辨识结果";
@@ -1343,6 +1344,19 @@ function decorateResponse(article, response) {
         row.append(window.BuckI18n.node(tools[t.name] || t.name), " · ", window.BuckI18n.node(t.status));
         if(t.query)row.append(document.createTextNode(` · ${t.query} (${t.count})`));
         if(t.name==="read_image_curve" && t.diagnostic)row.append(document.createTextNode(" · "+t.diagnostic));
+        if(t.name==="calculate_buck_knowledge"){
+          if(t.formula_id)row.append(document.createTextNode(" · "+t.formula_id));
+          if(t.error)row.append(document.createTextNode(" · "+t.error));
+          if(t.results){
+            const details=document.createElement("details");
+            const label=document.createElement("summary");
+            ui(label,"查看计算输入与结果");
+            const values=document.createElement("pre");
+            values.textContent=JSON.stringify({parameters:t.parameters,input_sources:t.input_sources,results:t.results},null,2);
+            details.append(label,values);
+            row.append(details);
+          }
+        }
         log.append(row);
       });
       article.append(log);
