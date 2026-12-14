@@ -19,19 +19,23 @@ document.addEventListener("DOMContentLoaded", () => {
   const deviceScope = () => activeConversation && archiveKey &&
     JSON.stringify([base, archiveKey, BuckDevices.current().id]);
   const endpoint = () => "/device-baseline?device=" + encodeURIComponent(BuckDevices.current().id);
-  let confirmed = null, pending = Promise.resolve();
+  const manuals = createBaselineManuals();
+  let confirmed = null, limits = {}, pending = Promise.resolve();
   window.BuckDeviceBaseline = {
     parameters: () => scope && scope === deviceScope() ? confirmed : null,
     ready: () => pending,
+    limits: () => scope && scope === deviceScope() ? limits : {},
     load: () => load(),
     value(key) { return scope && scope === deviceScope() ? confirmed?.[keys[key] || key] ?? null : null; }
   };
-  function publish(parameters) {
+  function publish(parameters, rules = {}) {
+    limits = rules;
     confirmed = parameters;
     document.dispatchEvent(new Event("buck-baseline-change"));
   }
   function editor(enabled, changed = false) {
     fields.disabled = !enabled;
+    $("baseline-manuals").disabled = !enabled;
     save.disabled = !enabled || !changed;
   }
   function load(force = false) {
@@ -44,16 +48,18 @@ document.addEventListener("DOMContentLoaded", () => {
     scope = next;
     publish(null);
     const id = ++request;
-    editor(false); form.reset(); reload.hidden = true;
+    editor(false); form.reset(); manuals.reset(); reload.hidden = true;
     $("baseline-device").textContent = next ? BuckDevices.current().name : "";
     ui(status, next ? "正在读取设备基准…" : "");
     if (!next) return;
     try {
-      const data = await archiveRequest(endpoint());
+      const [data,catalog] = await Promise.all([archiveRequest(endpoint()),
+        archiveRequest("/baseline-manuals").catch(()=>null)]);
       if (id !== request || next !== deviceScope()) return;
       revision = data.revision;
       for (const field of inputs) field.value = data.parameters?.[field.name] ?? "";
-      publish(data.parameters);
+      manuals.render(catalog, data.manuals);
+      publish(data.parameters, data.manuals);
       editor(true);
       ui(status, revision ? "已保存当前设备的基准。" : "当前设备尚未保存基准。");
     } catch {
@@ -61,7 +67,7 @@ document.addEventListener("DOMContentLoaded", () => {
       reload.hidden = false; ui(status, "读取基准失败，请重新读取。");
     }
   }
-  fields.addEventListener("input", () => {
+  form.addEventListener("input", () => {
     editor(true, true); ui(status, "基准有未保存的修改。");
   });
   form.addEventListener("submit", event => {
@@ -80,10 +86,10 @@ document.addEventListener("DOMContentLoaded", () => {
     const id = ++request, device = scope;
     editor(false); ui(status, "正在保存设备基准…");
     try {
-      const data = await archiveRequest(endpoint(), {method:"POST", body:{revision, parameters}});
+      const data = await archiveRequest(endpoint(), {method:"POST", body:{revision, parameters, manuals:manuals.values()}});
       if (id !== request || device !== deviceScope()) return;
       revision = data.revision;
-      publish(data.parameters);
+      publish(data.parameters, data.manuals);
       editor(true); ui(status, "已保存当前设备的基准。");
     } catch (error) {
       if (id !== request || device !== deviceScope()) return;
@@ -93,6 +99,13 @@ document.addEventListener("DOMContentLoaded", () => {
       ui(status, conflict ? "基准已在其他页面更新，请重新读取。" : "保存失败，请重试。");
     }
   }
+  document.addEventListener("buck-manual-imported",async () => {
+    const id=request;
+    if (!scope || scope!==deviceScope()) return;
+    await pending;
+    const catalog=await archiveRequest("/baseline-manuals").catch(()=>null);
+    if (catalog && id===request && scope===deviceScope()) manuals.render(catalog,manuals.values() ?? limits);
+  });
   reload.onclick = () => void load(true);
   $("comparison-mode").addEventListener("change", () => void load());
   document.addEventListener("buck-device-change", () => {

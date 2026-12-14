@@ -67,6 +67,14 @@ entry('workspace-commands', '用 DeepSeek 对话操作工作台与发起对比',
       '说“对比当前设备最近两次七参数 PANN 结果”可直接打开右栏并选择方法及记录。说“以 healthy.csv 作 A、test.csv 作 B，解释波形差异”可按当前设备的文件匹配；同名多条时可指定记录 ID。'
       '说“导出当前对比报告”使用当次选择。指定方法可用 pann、circuit_fit、weighted_integral；历史积分记录可用 integral。PANN 需要已完成的七参数实测门极记录。只问“怎么用”时提供说明。'
       '也可要求切换设备、展开面板、调整波形显示、选结果或打开设置。例如“把当前波形放大到 20 至 22 微秒”使用 zoom，start_s=0.000020、end_s=0.000022，单位为秒。“恢复全时段”使用 view-full。配置和开始辨识沿用专用辨识工具。文件选择、凭据和健康工况确认由用户在定位到的原控件完成。控件禁用、记录不足、同名多条都会影响可执行性。', 'frontend/workspace-commands.js')
+entry('baseline-manuals', '知识库手册与阈值 · L / C',
+      'baseline-manual-panel manual-L-source manual-L-part manual-L-basis manual-L-drop manual-L-rise '
+      'manual-C-source manual-C-part manual-C-basis manual-C-drop manual-C-rise manual-C-esr',
+      '设备基准 维护 电感 电容 手册 退化阈值 增长阈值 ESR component manual thresholds',
+      '在设备基准下展开知识库手册与阈值，分别选择 L、C 手册，可选料号。只有点击填入标称值才会替换已输入的设备值。'
+      'FR-A 容量耐久限值依赖额定电压与初始实测容量。工程预警值须按工况确认，ESR 增长与损耗角正切不同。'
+      '保存基准后，维护分析对勾选的辨识记录检查阈值。支路突变前拟合的参数不用于评估突变后退化。', 'frontend/baseline-manuals.js')
+
 entry('baseline-values', '保存当前设备的七项已确认基准', 'baseline-L_uH baseline-rL_ohm baseline-Cw_pF baseline-C_uF baseline-rC_ohm baseline-ESL_nH baseline-Ron_ohm',
       '保存基准 七个值 用户确认 单位 L C rL Cw rC ESL Ron baseline save seven reference',
       '说“保存当前设备基准，L=68 µH、rL=0.22 Ω、Cw=47 pF、C=330 µF、rC=0.12 Ω、ESL=22 nH、Ron=0.065 Ω”。依次设置所给控件，再调用 baseline-save。'

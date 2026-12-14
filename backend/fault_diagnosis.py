@@ -11,6 +11,7 @@ from pathlib import Path
 import numpy as np
 
 from .data import extract
+from .pann_fault_windows import refine
 from .schemas import Mapping, StrictModel
 
 
@@ -183,6 +184,7 @@ def diagnose(dataset, mapping, reference, reference_mapping):
             matches = [code for code in matches if code not in gate_loss]
         else:
             matches.extend(code for code in gate_loss if code not in matches)
+    matches = refine(signal, matches, answer["evidence"], answer["event_time_s"])
     answer["candidates"] = matches
     answer["interpretation"] = ("operating_change" if matches == ["output_load_step"] else
                                 "fault_candidate" if len(matches) == 1 else "ambiguous")

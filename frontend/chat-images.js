@@ -189,6 +189,7 @@ async function watchManualJob(key,job){
       if(key!==manualKey() || manualJobs.get(key)!==job)return;
       renderManualJob();
       if(record.status!=="processing"){
+        if (record.status==="completed") document.dispatchEvent(new Event("buck-manual-imported"));
         notice(job.error || $("manual-outcome").textContent,record.status==="completed");return;
       }
       await new Promise(resolve=>setTimeout(resolve,1500));

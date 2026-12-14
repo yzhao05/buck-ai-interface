@@ -220,3 +220,23 @@ def test_archive_uses_closest_mount_including_bind_mounts(tmp_path):
     assert archive_on_volume(volume / 'archive', mounts)
     assert not archive_on_volume(volume / 'cache' / 'archive', mounts)
     assert not archive_on_volume(tmp_path / 'other', mounts)
+
+
+def test_device_manual_limits_are_validated_and_isolated(client):
+    url = "/api/archive/device-baseline"
+    entries = client.get("/api/archive/baseline-manuals").json()
+    assert "08" in {x["id"] for x in entries["L"]}
+    assert "02" in {x["id"] for x in entries["C"]}
+    values = dict(L_uH=82, rL_ohm=.31, Cw_pF=39, C_uF=470, rC_ohm=.18, ESL_nH=18, Ron_ohm=.052)
+    c = dict(manual_id="02", decrease_pct=25, increase_pct=25, basis="fra_standard", esr_increase_pct=100)
+    l = dict(manual_id="08", decrease_pct=15, increase_pct=20, basis="engineering")
+    update = dict(parameters=values, revision=0, manuals=dict(L=l, C=c))
+    for rules in [dict(L=c), dict(C=l), dict(C=dict(c, increase_pct=20)), dict(L=dict(l, part_id="other")),
+                  dict(L=dict(l, decrease_pct=0)), dict(C=dict(c, esr_increase_pct=-1)), dict(R=l)]:
+        assert client.post(url, json=dict(update, manuals=rules)).status_code == 422
+    assert client.post(url, json=update).json() == dict(update, revision=1)
+    assert client.get(url, params={"device":"other"}).json()["parameters"] is None
+    assert client.get(url).json()["manuals"] == update["manuals"]
+    # A caller updating only the seven parameters must not erase the manual selection.
+    assert client.post(url, json=dict(parameters=values, revision=1)).json()["manuals"] == update["manuals"]
+    assert client.post(url, json=dict(parameters=values, revision=2, manuals={})).json() == dict(parameters=values, revision=3)

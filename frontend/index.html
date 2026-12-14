@@ -15,6 +15,7 @@
   <script src="./comparison-actions.js" defer></script>
   <script src="./comparison-trends.js" defer></script>
   <script src="./comparison-view.js" defer></script>
+  <script src="./baseline-manuals.js" defer></script>
   <script src="./device-baseline.js" defer></script>
   <script src="./workspace-commands.js" defer></script>
 </head>
@@ -197,6 +198,10 @@
           <p class="field-note"><span>填写当前设备已确认的七个参数。</span> <strong id="baseline-device"></strong></p>
           <form id="baseline-form">
             <fieldset id="baseline-fields" class="baseline-fields" aria-labelledby="device-baseline-title" disabled></fieldset>
+            <details id="baseline-manual-panel">
+              <summary>知识库手册与阈值 · L / C</summary>
+              <fieldset id="baseline-manuals" disabled></fieldset>
+            </details>
             <button type="submit" id="baseline-save" class="button secondary small" disabled>保存基准参数</button>
             <button type="button" id="baseline-reload" class="button subtle small" hidden>重新读取基准</button>
             <p id="baseline-status" class="field-note" role="status"></p>
@@ -248,8 +253,9 @@
               </details>
             </div>
             <p id="trend-hint" class="field-note" role="status"></p>
+            <div id="trend-screen" hidden></div>
             <div id="trend-charts"></div>
-            <p class="field-note trend-report-note">勾选 CSV 只改变趋势图。解释与报告使用下方 A/B 记录。</p>
+            <p class="field-note trend-report-note">勾选 CSV 更新趋势图和阈值检查。解释与报告使用下方 A/B 记录。</p>
           </div>
           <div class="compare-selects">
             <label><span>参考结果 A</span><select id="compare-run-a"></select></label>

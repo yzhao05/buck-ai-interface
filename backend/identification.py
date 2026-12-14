@@ -310,14 +310,26 @@ def identify(dataset: Dataset, mapping: Mapping, options: FitOptions, *, progres
     if full:
         from .full_stage import PARTS, fit, predict
         edge_timing = None
+        window = None
         if options.method == "pann" and sum(getattr(options, field) is None for _,field,_,_ in PARTS)>2:
             from .pann_gate_timing import training_gate_history
+            from .pann_fault_windows import training_prefix
+            if all(getattr(options, field) is None for _,field,_,_ in PARTS):
+                window = training_prefix(train, options)
+                if window:
+                    train = train[:window[0]]
             history, edge_timing = training_gate_history(train, history, valid[-1,0])
         train_history = None if history is None else tuple(v[history[0] <= train[-1, 0]] for v in history)
         if options.method == "pann":
             from .pann_full_stage import fit as fit_pann
             stage("pann_training")
             parts, diagnostics = fit_pann(train, options, train_history)
+            if window:
+                diagnostics["pann"]["fault_window"] = {
+                    "path": window[1], "fit_end_s": float(train[-1, 0]),
+                    "requested_train_end_s": float(raw_train[-1, 0]),
+                    "excluded_samples": len(raw_train)-len(train)}
+                notes.append("检测到支路突变，七参数仅用突变前的训练样本估计。原分段和全程回放误差保留，估计值仅代表突变前状态。")
             if edge_timing is not None:
                 diagnostics["pwm_edge_timing"] = edge_timing
         else:
@@ -402,6 +414,8 @@ def identify(dataset: Dataset, mapping: Mapping, options: FitOptions, *, progres
     if np.max(np.diff(a[:, 0])) > 0.15 / options.frequency_hz:
         notes.append("部分采样间隔超过开关周期的 15%；边沿时间不确定性可能影响 L 估计。")
     reasons = review_reasons(metrics, diagnostics, options.method)
+    if diagnostics.get("pann", {}).get("fault_window"):
+        reasons.append({"code": "pann_fault_window"})
     quality = "需复核" if reasons else "模型内拟合一致"
     if any(reason["code"] in ("current_nrmse", "voltage_nrmse", "parameter_at_bound", "condition_number") for reason in reasons):
         notes.append("留出误差或可辨识性检查未通过经验阈值；检查负载突变、PWM 对齐、初始状态及模型遗漏。")

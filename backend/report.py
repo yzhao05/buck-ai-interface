@@ -443,6 +443,10 @@ def reason_text(reason: Reason, zh: bool) -> tuple[str, str]:
         return (f"{labels[reason.code]}: {n(reason.value)}% > {n(reason.threshold)}%.", action)
     if reason.code == "pann_stability_short":
         return (t("末段连续稳定次数不足：", "Too few consecutive stable checks at end: ") + f"{n(reason.value)} < {n(reason.threshold)}.", action)
+    if reason.code == "pann_fault_window":
+        return (t("训练段检测到支路突变。", "A sudden circuit change was detected during training."),
+                t("七参数只描述突变前状态。请用健康参考检查突变后的波形。",
+                  "The estimates describe only the pre-event state. Compare the later waveform with a healthy reference."))
     if reason.code == "pann_insufficient_history":
         return (t("训练稳定性证据不足。", "Insufficient training stability evidence."), t("逐轮记录不足以评价连续窗口稳定性，请核对实际训练轮数和停止原因。", "There are too few epochs for the rolling stability check. Inspect the completed epoch count and stop reason."))
     if reason.code in ("current_nrmse", "voltage_nrmse"):

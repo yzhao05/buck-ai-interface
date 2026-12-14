@@ -20,6 +20,7 @@ from pydantic import Field
 
 from .csv_upload import read_csv_upload
 from .comparison import BaselineParameters
+from .baseline_manuals import ManualLimits, catalogue, checked_limits
 from .data import MAX_BYTES
 from .memory_usage import log_memory
 from .schemas import Mapping, StrictModel, SavedExperiment
@@ -58,6 +59,7 @@ class DeviceCatalog(StrictModel):
 class BaselineUpdate(StrictModel):
     revision: int = Field(ge=0)
     parameters: BaselineParameters
+    manuals: ManualLimits | None = None
 
 
 class SavedConversation(StrictModel):
@@ -294,25 +296,47 @@ def csv_inventory(response: Response, account=Depends(owner)):
     return {"conversations": store.csv_inventory(account)}
 
 
+@router.get("/baseline-manuals")
+def baseline_manuals(account=Depends(owner)):
+    return catalogue()
+
+
+def _baseline_payload(row):
+    if not row:
+        return {"revision": 0, "parameters": None}
+    data = json.loads(row["payload"])
+    if "parameters" not in data:  # Original seven-value records.
+        data = {"parameters": data}
+    return {"revision": row["revision"], **data}
+
+
 @router.get("/device-baseline")
 def get_device_baseline(response: Response, device: DeviceName = "", account=Depends(owner)):
     response.headers["Cache-Control"] = "private, no-store"
     with store.connect() as db:
         row = db.execute("SELECT revision,payload FROM device_baselines WHERE owner=? AND device=?", (account, device)).fetchone()
-    return {"revision": row["revision"], "parameters": json.loads(row["payload"])} if row else {"revision": 0, "parameters": None}
+    return _baseline_payload(row)
 
 
 @router.post("/device-baseline")
 def save_device_baseline(body: BaselineUpdate, device: DeviceName = "", account=Depends(owner)):
-    values = body.parameters.model_dump()
+    payload = {"parameters": body.parameters.model_dump()}
+    try:
+        rules = checked_limits(body.manuals)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
     with store.connect() as db:
         db.execute("BEGIN IMMEDIATE")
-        row = db.execute("SELECT revision FROM device_baselines WHERE owner=? AND device=?", (account, device)).fetchone()
+        row = db.execute("SELECT revision,payload FROM device_baselines WHERE owner=? AND device=?", (account, device)).fetchone()
         if body.revision != (row["revision"] if row else 0):
             raise HTTPException(409, "The device baseline changed. Reload it before saving.")
         revision = body.revision + 1
-        db.execute("INSERT OR REPLACE INTO device_baselines VALUES (?,?,?,?)", (account, device, revision, json.dumps(values)))
-    return {"revision": revision, "parameters": values}
+        if "manuals" not in body.model_fields_set:
+            rules = _baseline_payload(row).get("manuals")
+        if rules:
+            payload["manuals"] = rules
+        db.execute("INSERT OR REPLACE INTO device_baselines VALUES (?,?,?,?)", (account, device, revision, json.dumps(payload)))
+    return {"revision": revision, **payload}
 
 
 @router.get("/conversations/{identifier}")

@@ -1069,6 +1069,8 @@ function displayReviewReasons() {
     else if (reason.code==="pann_time_budget") {
       text=tr("PANN 达到训练时间预算，尚不能确认充分收敛。");
       if (Number.isFinite(reason.completed_epochs) && Number.isFinite(reason.requested_epochs)) text+=` ${tr("已完成轮数 / 请求轮数")}: ${reason.completed_epochs} / ${reason.requested_epochs}`;
+    } else if (reason.code==="pann_fault_window") {
+      text=tr("检测到支路突变，仅用此前样本拟合至")+" "+fmt(r.diagnostics.pann.fault_window.fit_end_s*1e6,6)+" µs";
     } else if (reason.code==="pann_insufficient_history") {
       text=tr(r.diagnostics?.pann?.stop_reason==="numerical_stationarity" ? "参数更新已达数值精度，实际轮数不足以评价连续窗口稳定性。" :
         "逐轮记录不足，无法完成连续窗口检查；请增加训练轮数或重新辨识。");

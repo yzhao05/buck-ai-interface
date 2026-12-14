@@ -103,6 +103,8 @@ const BuckFault = (() => {
     }
     const evidence = outcome.evidence || {};
     for (const [key,label,unit,scale] of [
+      ["recovered_episodes","恢复次数","",1], ["voltage_ripple_V","电压纹波"," V",1],
+      ["current_ripple_A","周期电流纹波"," A",1], ["off_current_A","关断阶段电流"," A",1],
       ["peak_current_delta_A","最大电流差"," A",1], ["peak_voltage_delta_V","最大电压差"," V",1],
       ["period_s","参考开关周期"," µs",1e6], ["baseline_cycles","基线周期数","",1],
       ["time_resolution_s","起始时间分辨率"," µs",1e6]

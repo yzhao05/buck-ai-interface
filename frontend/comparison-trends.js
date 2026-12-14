@@ -128,6 +128,43 @@ function createComparisonTrends(parts, pointFor, statuses, recordLabel) {
     inspect(points.length-1);
   }
 
+  function drawLimits(chosen) {
+    const box = get("screen"), rules = window.BuckDeviceBaseline?.limits?.() || {};
+    box.replaceChildren();
+    box.hidden = !chosen.length || !(rules.L || rules.C);
+    if (box.hidden) return;
+    const en = BuckI18n.language==="en";
+    box.append(el("strong",en?"Threshold check · selected records":"阈值检查 · 已选记录"));
+    const checks = [["L_H","L",rules.L],["C_F","C",rules.C],
+      ["rC_ohm","ESR",rules.C?.esr_increase_pct ? {increase_pct:rules.C.esr_increase_pct}:null]];
+    for(const run of chosen) {
+      const row = el("div"), result=run.result;
+      row.append(el("strong",run.dataset?.filename || result.filename || run.id));
+      if (result.diagnostics?.pann?.fault_window) {
+        row.append(el("div",en?"Pre-event fit only. Review the fault waveform.":"仅拟合突变前数据，请复核故障波形。"));
+        box.append(row); continue;
+      }
+      const review = resultQuality(result)==="需复核" || !result.quality;
+      if (review) row.append(el("span",en?" · Review estimates":" · 辨识需复核"));
+      for (const [key,name,rule] of checks) {
+        if (!rule) continue;
+        const ref=BuckDeviceBaseline.value(key);
+        const {value,status}=pointFor(result,parts.find(p=>p[0]===key));
+        if (!(ref>0) || status!=="estimated" || !Number.isFinite(value)) {
+          row.append(el("div",name+" · "+(en?"No reliable estimate or baseline":"缺少可靠估计或正基准")));
+          continue;
+        }
+        const delta=(value/ref-1)*100;
+        const hit=delta>=rule.increase_pct-1e-8 || (rule.decrease_pct && delta<=-rule.decrease_pct+1e-8);
+        const label=hit ? (review ? (en?"Review crossing":"达到阈值，待复核") : (en?"Threshold reached":"达到阈值")) :
+          (en?"Within limits":"未达阈值");
+        const bound=(rule.decrease_pct?"−"+rule.decrease_pct+"% / ":"")+"+"+rule.increase_pct+"%";
+        row.append(el("div",name+" "+(delta>0?"+":"")+fmt(delta,4)+"% · "+bound+" · "+label,hit?"exceeded":""));
+      }
+      box.append(row);
+    }
+  }
+
   function draw() {
     const chosen = runs.filter(run=>!excluded.has(run.id));
     for (const box of choices.querySelectorAll("input")) box.disabled = !box.checked && selected.size>=2;
@@ -138,6 +175,7 @@ function createComparisonTrends(parts, pointFor, statuses, recordLabel) {
     const hint = !runs.length ? "当前设备和方法下暂无辨识记录。" : !chosen.length ? "请至少勾选一条 CSV 辨识记录。" :
       !selected.size ? "请勾选要显示的参数。" : chosen.length===1 ? "再选一条记录即可查看变化。" : "横轴为辨识顺序，从早到晚。";
     get("hint").textContent=tr(hint);
+    drawLimits(chosen);
     charts.replaceChildren();
     plotWidth=charts.clientWidth;
     if (chosen.length) for (const key of selected) drawChart(parts.find(part=>part[0]===key),chosen);

@@ -2,6 +2,13 @@
 "use strict";
 window.BuckI18n = (() => {
   const english = {
+    "知识库手册与阈值 · L / C":"Knowledge base manuals and limits · L / C",
+    "检测到支路突变，仅用此前样本拟合至":"Path change detected. Pre-event fit ends at",
+    "恢复次数":"Recovery count",
+    "电压纹波":"Voltage ripple",
+    "关断阶段电流":"Off-state current",
+    "周期电流纹波":"Cycle current ripple",
+    "勾选 CSV 更新趋势图和阈值检查。解释与报告使用下方 A/B 记录。":"CSV selection updates trends and threshold checks. Explanations and reports use A/B below.",
     "所选记录不属于当前设备或辨识方法。": "The selected record does not match this device or method.",
     "对比选择已变化。": "The comparison selection changed.",
     "当前选择尚不满足此操作的条件。": "This operation is unavailable for the current selection.",

@@ -378,6 +378,11 @@ document.addEventListener("DOMContentLoaded", () => {
     if (Number.isFinite(diagnosis.event_time_s)) lines.push(tr("异常起始时间")+" "+fmt(diagnosis.event_time_s*1e6,6)+" µs");
     if (diagnosis.candidates?.length) lines.push(tr("候选解释")+" · "+
       diagnosis.candidates.map(key=>tr(BuckFault.candidates[key] || "原因待定")).join(" / "));
+    for (const [key,label,unit] of [["recovered_episodes","恢复次数",""],["voltage_ripple_V","电压纹波"," V"],
+      ["current_ripple_A","周期电流纹波"," A"],["off_current_A","关断阶段电流"," A"]]) {
+      const value=diagnosis.evidence?.[key];
+      if (Number.isFinite(value)) lines.push(tr(label)+" "+fmt(value,5)+unit);
+    }
     out.textContent=lines.join("\n");
   }
 

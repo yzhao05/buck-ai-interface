@@ -70,3 +70,15 @@
 .trend-readout span { min-width: 0; overflow-wrap: anywhere; }
 .trend-readout strong { color: #000; }
 .comparison-card .trend-report-note { border-top: 1px solid var(--line); padding-top: 12px; }
+
+#baseline-manual-panel { border-block: 1px solid var(--line); margin: 0 0 14px; padding: 10px 0; }
+#baseline-manual-panel summary { cursor:pointer; color:var(--teal); font-size:13px; font-weight:600; }
+#baseline-manuals { display:grid; min-width:0; border:0; padding:0; margin:10px 0 0; gap:12px; }
+#baseline-manuals > div { min-width:0; background:#f3f7f8; padding:12px; border-radius:10px; }
+#baseline-manuals :is(input,select) { min-width:0; width:100%; }
+#baseline-manuals .text-button { margin:6px 0; }
+#baseline-manuals input[readonly] { background:#e6edf0; }
+.manual-limits { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(120px,100%),1fr)); gap:8px; margin-top:10px; }
+#trend-screen { background:#f3f7f8; border-radius:10px; padding:12px; margin:10px 0; font-size:13px; overflow-wrap:anywhere; }
+#trend-screen > div { margin-top:8px; }
+#trend-screen .exceeded { color:#a44012; font-weight:600; }
