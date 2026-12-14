@@ -49,12 +49,19 @@ entry('device-comparison', '波形与辨识结果对比：选择参考与待测�
       'comparison-mode compare-maintenance compare-fault baseline-save baseline-reload compare-method compare-wave-a compare-wave-b compare-run-a compare-run-b compare-reference-source compare-healthy-reference compare-diagnose compare-conclusion compare-explain compare-export compare-pdf compare-json',
       '两次结果对比 设备 波形叠加 参数趋势 健康 感性容性衰退 器件短路 开路 人工判定 解释 导出 comparison waveform overlay results',
       '点击右栏标题旁的下箭头，选择「波形与辨识结果对比」。选择「维护分析」查看基准与退化，或选「故障诊断」检查波形与器件故障。切换入口会清空人工判定和健康确认。在当前设备的记录里选参考 A 和待测 B，查看测量波形叠加、两次辨识的参数值与状态。'
-      '波形对比上方的「设备基准参数」可保存当前设备已确认的 L、rL、Cw、C、rC、ESL 和 Ron。七项填齐后点击「保存基准参数」，切回同一设备可查看或更新。'
+      '两种分析共用上方的「设备基准参数」。切换时保留基准框和未保存的输入，可保存当前设备已确认的 L、rL、Cw、C、rC、ESL 和 Ron。七项填齐后点击「保存基准参数」，切回同一设备可查看或更新。'
       '波形选择框下分别列出 A、B 可绘制的信号及数量。电感电流、输出电压和实际门极 PWM 按信号类型对齐。只有一侧含某个信号时，这张图只画该侧并标明「仅 A」或「仅 B」。'
-      '各参数按设备基准、A、B 排列。结果标题右侧可选择辨识方法。PANN 七参数选择使用全部留空、实际门极 PWM 的完整功率级结果，按 CSV 内容和信号映射关联两侧波形。'
+      '维护分析显示参数趋势折线图，故障诊断按设备基准、A、B 展示各参数。结果标题右侧可选择辨识方法。PANN 七参数选择使用全部留空、实际门极 PWM 的完整功率级结果，按 CSV 内容和信号映射关联两侧波形。'
       '确认波形 A 为相同初态和工况的健康参考后，可用两份记录的实际门极、电流和电压检测变化，并查看候选原因。'
       '在「对比结论」将参考波形来源设为 auto：已保存七参数时，用待测 B 从上电开始的实际 PWM 生成七参数模型参考，显示预测与实测绕组电流、端电压及时间加权 RMSE。Vin、固定负载和频率取匹配 B 的选中辨识记录，缺失时取左侧设置，模型采用标准反馈电路和 12 V 电容初态。单份 B 即可使用。要按实测健康 A 定位故障，切到「故障诊断」，再确认 A 的健康工况。'
       '人工判定、波形检测和参数变化分别展示。让 Agent 解释或导出对比报告时会使用界面上所选的 A、B 记录。', 'frontend/comparison-view.js')
+entry('parameter-trends', '维护分析：选择参数和 CSV 查看辨识趋势折线图',
+      'trend-parameters trend-files trend-all trend-none',
+      '维护 参数变化 电感 电容 曲线 勾选 CSV 多个文件 趋势图 maintenance parameter trends line charts CSV selection',
+      '在设备基准下方选择「维护分析」。在「参数辨识结果对比」中，展开「显示参数」勾选最多两个参数，默认显示 L 和 C。换图前先取消一项。'
+      '「纳入的 CSV」默认勾选当前设备和辨识方法的全部结果，可逐条勾选或全部选中、全部取消。同一 CSV 多次辨识可按时间和记录号区分。'
+      '横轴按辨识时间从早到晚编号，虚线表示已保存的设备基准。悬停、轻触或用方向键查看点值。Δ 表示首末两条估计值的相对变化。'
+      '未辨识的 CSV 没有参数结果，忽略或不可辨识的值不连线。趋势图筛选不改变 A/B 波形、解释或导出报告。', 'frontend/comparison-trends.js')
 entry('workspace-commands', '用 DeepSeek 对话操作工作台与发起对比', '',
       '聊天指令 发起对比 最近两次 选择波形 筛选方法 基准 对比报告 自然语言 workspace commands compare by chat',
       '说“对比当前设备最近两次七参数 PANN 结果”可直接打开右栏并选择方法及记录。说“以 healthy.csv 作 A、test.csv 作 B，解释波形差异”可按当前设备的文件匹配；同名多条时可指定记录 ID。'
@@ -155,7 +162,7 @@ MAINTENANCE_GUIDE = {
         '普通 PDF 问答最多支持 40 页、提取文本 24000 字符。长手册可只导出相关页，扫描页或曲线可附截图。若要整理手册供项目复用，在同一菜单选“用 OpenAI 整理手册并存入共享知识库”；'
         '选择 PDF 即启动共享导入，需后端已连接 OpenAI。在聊天框上方查看手册导入进度和保存结果；× 可收起该记录。'
         '需要拟合前检查时，切换右栏到“波形与辨识结果”，在“波形观测”旁点“分析波形”。可疑波形会打开对比页供排查，检查本身不会启动训练。'
-        '3. 在右侧对比页按入口操作。「维护分析」可以填写设备基准参数，选同一方法的两条辨识结果，对比电感、电容量和电容串联阻抗，选择相应退化判定。「故障诊断」用当前待测 CSV 直接检测时，在该页底部展开“器件故障检测”，点“选择健康参考 CSV”。'
+        '3. 在右侧对比页按入口操作。两种分析共用设备基准参数。「维护分析」默认显示 L 和 C 折线图，可在“显示参数”勾选最多两个参数，在“纳入的 CSV”选择辨识记录。解释和报告仍使用 A/B。「故障诊断」用当前待测 CSV 直接检测时，在该页底部展开“器件故障检测”，点“选择健康参考 CSV”。'
         '两份记录须同电路、同初态、同工况，从启动开始，有实际门极 PWM 和故障前健康波形。核对健康参考的四列及单位，点“对比波形并检测故障”查看异常时刻和候选原因。'
         '4. 需要对比解释或报告时，在上方选本设备的“参考波形 A”和“待测波形 B”，或选同一辨识方法的两条结果。'
         '要把 A/B 的故障检测结论用于对比，选两份含实际 PWM 的原始 CSV，核实并勾选 A 健康且初态、工况相同后，点“检测波形差异原因”。'
@@ -171,7 +178,7 @@ MAINTENANCE_GUIDE = {
         'Chat PDF attachments support up to 40 pages and 24,000 extracted characters. Export the relevant pages from a longer manual, or attach screenshots of scanned pages and plots. For project-wide reuse choose Import manual into shared knowledge base with OpenAI in the same menu. '
         'Selecting the PDF starts the shared import and requires an OpenAI connection on the backend. Follow Manual import progress above the input. The × hides that record. '
         'For a pre-fit check, switch the right panel to Waveforms & results and click Analyze waveform beside the waveform heading. A suspected issue opens the comparison view for investigation. The check does not start training. '
-        '3. In Maintenance, save baseline parameters, select two results for the same method and assess changes in inductance, capacitance and ESR. In Fault Diagnosis, to check the currently imported subject, open Component fault detection at the bottom of that view and click Choose healthy reference CSV. '
+        '3. Both views share the device baseline. Maintenance plots L and C by default. Use Parameters to choose up to two charts and CSV selection to include runs. Reports and explanations still use A/B. In Fault Diagnosis, to check the currently imported subject, open Component fault detection at the bottom of that view and click Choose healthy reference CSV. '
         'Both runs must match in circuit, initial state and operating conditions, start at power-up and contain measured gate PWM and healthy pre-event samples. '
         'Check the four reference columns and units, then click Compare waveforms and detect faults to see the estimated onset and candidate causes. '
         '4. For an explanation or report, select Reference waveform A and Test waveform B above, or two identification results for the same method. '

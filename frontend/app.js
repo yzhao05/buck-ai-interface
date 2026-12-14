@@ -1661,12 +1661,32 @@ function svgNode(name, attrs = {}, text = null) {
   if (text !== null) el.textContent = text;
   return el;
 }
+// All waveform and trend legends use the same solid and dashed line samples.
+function chartKey(label, style = "solid") {
+  const key = document.createElement("span");
+  key.className = "chart-key " + style;
+  key.textContent = label;
+  return key;
+}
+function waveformPath(d, dashed) {
+  const stroke = dashed ? "var(--comparison-line)" : "var(--series)";
+  return svgNode("path",{d,fill:"none",stroke,"stroke-linejoin":"round",
+    "stroke-width":dashed ? 2.1 : 1.5,...(dashed===undefined ? {} : {"stroke-dasharray":dashed ? "5 3" : "none"})});
+}
 function drawChart(id, channel, predictedChannel) {
   const svg = $(id), chart = state.chart;
   if (!chart || !svg.clientWidth) return;
   const w = svg.clientWidth, h = 156, left = 48, right = 18, top = 14, bottom = 25;
   svg.setAttribute("viewBox", `0 0 ${w} ${h}`); svg.replaceChildren();
-  const t = chart.time_s, ys = chart[channel], ps = chart[predictedChannel];
+  const t = chart.time_s, ys = chart[channel];
+  const ps = chart[predictedChannel]?.length === t.length ? chart[predictedChannel] : null;
+  const legend = svg.parentElement.previousElementSibling.querySelector(".chart-legend");
+  legend.replaceChildren(chartKey(tr("测量波形")));
+  if (ps) {
+    const prediction = chartKey(tr("模型预测"),"dashed");
+    if (id === "current-chart") prediction.id = "prediction-legend";
+    legend.append(prediction);
+  }
   const isGate = channel === "pwm";
   const lo = state.zoom?.[0] ?? t[0], hi = state.zoom?.[1] ?? t[t.length-1];
   const indices = t.map((v,i) => (v >= lo && v <= hi) ? i : -1).filter(i => i >= 0);
@@ -1685,32 +1705,32 @@ function drawChart(id, channel, predictedChannel) {
   const x = v => left+(v-lo)/(hi-lo)*(w-left-right), y = v => h-bottom-(v-yMin)/(yMax-yMin)*(h-top-bottom);
   if (chart === state.result?.chart && state.result.train_end_s < hi) {
     const sx = x(Math.max(lo,state.result.train_end_s));
-    svg.append(svgNode("rect", {x:sx,y:top,width:Math.max(0,w-right-sx),height:h-top-bottom,fill:"#f1f6f9"}));
+    svg.append(svgNode("rect", {x:sx,y:top,width:Math.max(0,w-right-sx),height:h-top-bottom,fill:"#f5f5f5"}));
     if (state.result.train_end_s >= lo) {
-      svg.append(svgNode("line",{x1:sx,y1:top,x2:sx,y2:h-bottom,stroke:"#b6c9cf","stroke-dasharray":"3 4"}));
+      svg.append(svgNode("line",{x1:sx,y1:top,x2:sx,y2:h-bottom,stroke:"#000","stroke-opacity":.4,"stroke-dasharray":"3 4"}));
       svg.append(svgNode("text",{x:sx+5,y:top+9,fill:"#91a5af","font-size":"8"},tr("留出验证")));
     }
   }
   const ticks = isGate ? [0,1] : Array.from({length:4}, (_,k) => yMin+(yMax-yMin)*k/3);
   for (const value of ticks) {
     const yy=y(value);
-    svg.append(svgNode("line",{x1:left,y1:yy,x2:w-right,y2:yy,stroke:"#e8efef","stroke-dasharray":"3 4"}));
+    svg.append(svgNode("line",{x1:left,y1:yy,x2:w-right,y2:yy,class:"chart-grid"}));
     svg.append(svgNode("text",{x:left-9,y:yy+3,"text-anchor":"end",fill:"#9caeb4","font-size":"9"},fmt(value,3)));
   }
   for(let k=0;k<6;k++) {
     const value=lo+(hi-lo)*k/5, xx=x(value);
-    svg.append(svgNode("line",{x1:xx,y1:top,x2:xx,y2:h-bottom,stroke:"#eff3f4"}));
+    svg.append(svgNode("line",{x1:xx,y1:top,x2:xx,y2:h-bottom,class:"chart-grid vertical"}));
     svg.append(svgNode("text",{x:xx,y:h-7,"text-anchor":"middle",fill:"#a1b1b7","font-size":"9"},fmt(value*1000,3)));
   }
   const path = values => indices.map((i,j) => {
     const xx = x(Math.max(lo,t[i])).toFixed(2), yy = y(values[i]).toFixed(2);
     return j && isGate ? `H${xx}V${yy}` : `${j?"L":"M"}${xx},${yy}`;
   }).join(" ") + (isGate ? ` H${x(hi).toFixed(2)}` : "");
-  svg.append(svgNode("path",{d:path(ys),fill:"none",stroke:"#188675","stroke-width":"1.45","stroke-linejoin":"round"}));
-  if(ps) svg.append(svgNode("path",{d:path(ps),fill:"none",stroke:"#d89b50","stroke-width":"1.25","stroke-dasharray":"4 3",opacity:".95"}));
+  svg.append(waveformPath(path(ys)));
+  if (ps) svg.append(waveformPath(path(ps),true));
   let drag = null;
   const overlay = svgNode("rect",{x:left,y:top,width:w-left-right,height:h-top-bottom,fill:"transparent"});
-  const selection = svgNode("rect",{x:left,y:top,width:0,height:h-top-bottom,fill:"#107e7122",stroke:"#107e71"});
+  const selection = svgNode("rect",{x:left,y:top,width:0,height:h-top-bottom,fill:"#00000012",stroke:"#000"});
   svg.append(selection, overlay);
   const timeAt = event => { const box=svg.getBoundingClientRect(); return Math.max(lo,Math.min(hi,lo+((event.clientX-box.left)*w/box.width-left)/(w-left-right)*(hi-lo))); };
   overlay.onpointerdown = event => { drag=timeAt(event); overlay.setPointerCapture(event.pointerId); };
@@ -1736,7 +1756,6 @@ function drawCharts() {
   const chart = state.chart;
   $("chart-empty").hidden = Boolean(chart);
   $("chart-container").hidden = !chart;
-  $("prediction-legend").hidden = !(chart?.predicted_current_A?.length && chart?.predicted_voltage_V?.length);
   $("chart-tooltip").hidden = true;
   const hasGate = Array.isArray(chart?.pwm) && chart.pwm.length > 0 && chart.pwm.length === chart.time_s.length;
   $("pwm-chart-wrap").hidden = !hasGate;

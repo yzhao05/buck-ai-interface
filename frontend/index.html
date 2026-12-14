@@ -13,6 +13,7 @@
   <link rel="stylesheet" href="./comparison-view.css">
 <script src="./config.js" defer></script><script src="./i18n.js?v=fault-diagnosis-1" defer></script><script src="./vendor/markdown-it-15.0.3.min.js" defer></script><script src="./markdown.js" defer></script><script src="./attachments.js" defer></script><script src="./circuit.js" defer></script><script src="./experiments.js" defer></script><script src="./analyses.js" defer></script><script src="./chat-images.js" defer></script><script src="./history.js" defer></script><script src="./sync.js" defer></script><script src="./csv-library.js" defer></script><script src="./configuration-fields.js" defer></script><script src="./identification-plan.js" defer></script><script src="./report-files.js" defer></script><script src="./agent-harness.js" defer></script><script src="./fault-diagnosis.js" defer></script><script src="./app.js?v=fault-diagnosis-1" defer></script>
   <script src="./comparison-actions.js" defer></script>
+  <script src="./comparison-trends.js" defer></script>
   <script src="./comparison-view.js" defer></script>
   <script src="./device-baseline.js" defer></script>
   <script src="./workspace-commands.js" defer></script>
@@ -191,11 +192,7 @@
     <aside class="main-panel" id="analysis-panel" aria-label="波形与辨识结果" hidden>
       <div class="pane-controls page-heading"><span class="eyebrow">WAVEFORM INTELLIGENCE</span><div class="comparison-heading"><h2 id="analysis-heading">波形与辨识结果</h2><label class="comparison-mode-box"><span aria-hidden="true">⌄</span><select id="comparison-mode" aria-label="右栏视图" title="右栏视图"><option value="single">波形与辨识结果</option><option value="compare">波形与辨识结果对比</option></select></label></div><button type="button" id="toggle-right-pane" class="section-toggle" aria-controls="analysis-panel" aria-expanded="true" aria-label="收起右栏" title="收起右栏">›</button><p id="analysis-description">查看测量波形、模型预测与验证误差。</p><span class="pane-rail-label">波形与结果</span></div>
       <div id="comparison-panel" data-view="maintenance" hidden>
-        <div class="comparison-entries" role="group" aria-label="分析类型">
-          <button type="button" id="compare-maintenance" aria-pressed="true">维护分析</button>
-          <button type="button" id="compare-fault" aria-pressed="false">故障诊断</button>
-        </div>
-        <section class="card comparison-card maintenance-only" aria-labelledby="device-baseline-title">
+        <section class="card comparison-card" aria-labelledby="device-baseline-title">
           <h2 id="device-baseline-title">设备基准参数</h2>
           <p class="field-note"><span>填写当前设备已确认的七个参数。</span> <strong id="baseline-device"></strong></p>
           <form id="baseline-form">
@@ -205,17 +202,21 @@
             <p id="baseline-status" class="field-note" role="status"></p>
           </form>
         </section>
+        <div class="comparison-entries" role="group" aria-label="分析类型">
+          <button type="button" id="compare-maintenance" aria-pressed="true">维护分析</button>
+          <button type="button" id="compare-fault" aria-pressed="false">故障诊断</button>
+        </div>
         <section class="card comparison-card" aria-labelledby="comparison-wave-title">
           <h2 id="comparison-wave-title">波形对比</h2>
           <div class="compare-selects">
-            <label><span><i class="compare-swatch"></i> <span>参考波形 A</span></span><select id="compare-wave-a" aria-describedby="compare-signals-a"></select><small id="compare-signals-a" hidden></small></label>
-            <label><span><i class="compare-swatch second"></i> <span>待测波形 B</span></span><select id="compare-wave-b" aria-describedby="compare-signals-b"></select><small id="compare-signals-b" hidden></small></label>
+            <label><span>参考波形 A</span><select id="compare-wave-a" aria-describedby="compare-signals-a"></select><small id="compare-signals-a" hidden></small></label>
+            <label><span>待测波形 B</span><select id="compare-wave-b" aria-describedby="compare-signals-b"></select><small id="compare-signals-b" hidden></small></label>
           </div>
           <p class="field-note" id="compare-wave-status" role="status"></p>
           <div id="compare-plots" hidden>
-            <div class="chart-title" id="compare-current-title"><span>电感电流</span><small>A</small></div><div class="plot-wrap"><svg id="compare-current" role="img" aria-labelledby="compare-current-title"></svg></div>
-            <div class="chart-title" id="compare-voltage-title"><span>输出电压</span><small>V</small></div><div class="plot-wrap"><svg id="compare-voltage" role="img" aria-labelledby="compare-voltage-title"></svg></div>
-            <div class="chart-title" id="compare-pwm-title" hidden><span>实际门极 PWM</span><small>0 / 1</small></div><div class="plot-wrap" id="compare-pwm-wrap" hidden><svg id="compare-pwm" role="img" aria-labelledby="compare-pwm-title"></svg></div>
+            <div class="chart-title" id="compare-current-title"><span class="plot-name"><span>电感电流</span><small>A</small></span><span class="chart-legend"></span></div><div class="plot-wrap"><svg id="compare-current" role="img" aria-labelledby="compare-current-title"></svg></div>
+            <div class="chart-title" id="compare-voltage-title"><span class="plot-name"><span>输出电压</span><small>V</small></span><span class="chart-legend"></span></div><div class="plot-wrap"><svg id="compare-voltage" role="img" aria-labelledby="compare-voltage-title"></svg></div>
+            <div class="chart-title" id="compare-pwm-title" hidden><span class="plot-name"><span>实际门极 PWM</span><small>0 / 1</small></span><span class="chart-legend"></span></div><div class="plot-wrap" id="compare-pwm-wrap" hidden><svg id="compare-pwm" role="img" aria-labelledby="compare-pwm-title"></svg></div>
             <div class="chart-caption"><span>使用各记录原始时间轴</span><span>时间 / ms</span></div>
           </div>
         </section>
@@ -230,13 +231,33 @@
               <option value="integral">积分辨识</option>
             </select>
           </div>
+          <div id="compare-trends" class="maintenance-only">
+            <div class="trend-controls">
+              <details id="trend-parameters">
+                <summary><span>显示参数</span> <strong id="trend-selected"></strong></summary>
+                <p class="field-note">最多显示两张图。更换参数时，请先取消一项。</p>
+                <div id="trend-options"></div>
+              </details>
+              <details id="trend-files">
+                <summary><span>纳入的 CSV</span> <strong id="trend-count"></strong></summary>
+                <div class="trend-bulk">
+                  <button type="button" id="trend-all" class="text-button">全部选中</button>
+                  <button type="button" id="trend-none" class="text-button">全部取消</button>
+                </div>
+                <div id="trend-records"></div>
+              </details>
+            </div>
+            <p id="trend-hint" class="field-note" role="status"></p>
+            <div id="trend-charts"></div>
+            <p class="field-note trend-report-note">勾选 CSV 只改变趋势图。解释与报告使用下方 A/B 记录。</p>
+          </div>
           <div class="compare-selects">
-            <label><span><i class="compare-swatch"></i> <span>参考结果 A</span></span><select id="compare-run-a"></select></label>
-            <label><span><i class="compare-swatch second"></i> <span>待测结果 B</span></span><select id="compare-run-b"></select></label>
+            <label><span>参考结果 A</span><select id="compare-run-a"></select></label>
+            <label><span>待测结果 B</span><select id="compare-run-b"></select></label>
           </div>
           <p class="field-note" id="compare-run-status"></p>
-          <div id="compare-parameters"></div>
-          <p class="field-note" id="compare-scale-note" hidden>每个参数分别缩放。两次均有估计值时，Δ 为 B 相对 A 的变化。</p>
+          <div id="compare-parameters" class="fault-only"></div>
+          <p class="field-note fault-only" id="compare-scale-note" hidden>每个参数分别缩放。两次均有估计值时，Δ 为 B 相对 A 的变化。</p>
         </section>
         <section class="card comparison-card" aria-labelledby="comparison-conclusion-title">
           <h2 id="comparison-conclusion-title">对比结论</h2>
@@ -293,13 +314,12 @@
       <section class="card waveform-card">
         <div class="card-heading"><div><div class="wave-review-heading"><h2>波形观测 <span class="live-dot"></span></h2><button type="button" class="button secondary small" id="analyze-waveform" disabled>分析波形</button></div><p id="wave-subtitle">PLECS 导出波形</p></div><div class="segmented"><button id="view-full" class="active">全段</button><button id="view-tail">末 10 周期</button></div></div>
         <div id="wave-review-actions" hidden><button type="button" class="button secondary small" id="wave-review-fault">进入问题分析</button> <button type="button" class="button secondary small" id="wave-review-fit">进入参数辨识</button></div>
-        <div class="chart-legend"><span><i class="line teal"></i>测量波形</span><span id="prediction-legend" hidden><i class="line orange dashed"></i>模型预测</span><span class="right-legend">拖动框选放大 · 双击还原</span></div>
         <div id="chart-empty" class="chart-empty"><div class="empty-wave" aria-hidden="true">∿</div><h3>等待你的第一条波形</h3><p>上传仿真 CSV，或加载已有 PLECS 实验，<br>开始检查电路的动态响应。</p><button class="button secondary" id="empty-demo">加载实验示例 →</button></div>
         <div id="chart-container" hidden>
-          <div class="chart-title"><span>电感电流 <b>i<sub>L</sub></b></span><small>A</small></div><div class="plot-wrap"><svg id="current-chart" role="img" aria-label="电感电流测量与预测波形"></svg></div>
-          <div class="chart-title"><span>输出电压 <b>v<sub>o</sub></b></span><small>V</small></div><div class="plot-wrap"><svg id="voltage-chart" role="img" aria-label="输出电压测量与预测波形"></svg></div>
+          <div class="chart-title"><span class="plot-name"><span>电感电流 <b>i<sub>L</sub></b></span><small>A</small></span><span class="chart-legend"></span></div><div class="plot-wrap"><svg id="current-chart" role="img" aria-label="电感电流测量与预测波形"></svg></div>
+          <div class="chart-title"><span class="plot-name"><span>输出电压 <b>v<sub>o</sub></b></span><small>V</small></span><span class="chart-legend"></span></div><div class="plot-wrap"><svg id="voltage-chart" role="img" aria-label="输出电压测量与预测波形"></svg></div>
           <div id="pwm-chart-wrap" hidden>
-            <div class="chart-title"><span id="pwm-chart-title">实际门极 PWM</span><small>0 / 1</small></div>
+            <div class="chart-title"><span class="plot-name"><span id="pwm-chart-title">实际门极 PWM</span><small>0 / 1</small></span><span class="chart-legend"></span></div>
             <div class="plot-wrap"><svg id="pwm-chart" role="img" aria-labelledby="pwm-chart-title"></svg></div>
           </div>
           <div class="chart-caption"><span id="chart-caption"></span><span>时间 / ms</span></div>

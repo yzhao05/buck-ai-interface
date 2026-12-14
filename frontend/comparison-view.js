@@ -255,7 +255,7 @@ document.addEventListener("DOMContentLoaded", () => {
     svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
     for (let i=0; i<4; i++) {
       const yy = top+(bottom-top)*i/3;
-      svg.append(svgNode("line",{x1:left,x2:right,y1:yy,y2:yy,stroke:"#e4eceb","stroke-dasharray":"3 4"}),
+      svg.append(svgNode("line",{x1:left,x2:right,y1:yy,y2:yy,class:"chart-grid"}),
         svgNode("text",{x:left-5,y:yy+3,"text-anchor":"end",fill:"#75888c","font-size":9},fmt(high-(high-low)*i/3,3)));
     }
     for (let i=0; i<5; i++) {
@@ -268,8 +268,7 @@ document.addEventListener("DOMContentLoaded", () => {
         const xx=x(t[i]).toFixed(2), yy=y(values[i]).toFixed(2);
         path.push(i === 0 ? `M${xx},${yy}` : channel==="pwm" ? `H${xx}V${yy}` : `L${xx},${yy}`);
       }
-      svg.append(svgNode("path",{d:path.join(" "),fill:"none",stroke:side?"#b66a22":"#147b70",
-        "stroke-width":1.6,"stroke-dasharray":side?"5 3":"none"}));
+      svg.append(waveformPath(path.join(" "),side===1));
     }
   }
 
@@ -300,14 +299,22 @@ document.addEventListener("DOMContentLoaded", () => {
     return "fixed";
   }
 
+  const parameters = [...BuckCircuit.parts, ["R_ohm","resistance_ohm","","负载电阻 R","Ω",1]];
+  function parameterPoint(result, [key,option,,,,scale]) {
+    const status = parameterStatus(result,key,option);
+    const value = ["unavailable","unobservable","ignored"].includes(status) ? null : result.parameters[key]*scale;
+    return {status,value};
+  }
+  const trends = createComparisonTrends(parameters,parameterPoint,statusLabels,run=>recordLabel(run,"run"));
+
   function parameterRows() {
     const pair = selectedRuns();
     if (!pair.every(run => run?.result?.parameters)) return [];
     const rows=[];
-    for (const [key,option,,label,unit,scale] of [...BuckCircuit.parts, ["R_ohm","resistance_ohm","","负载电阻 R","Ω",1]]) {
-      const [statusA,statusB] = pair.map(({result}) => parameterStatus(result,key,option));
+    for (const part of parameters) {
+      const [key,,,label,unit] = part;
+      const [{status:statusA,value:a},{status:statusB,value:b}] = pair.map(({result}) => parameterPoint(result,part));
       if ([statusA,statusB].every(v => v==="unavailable" || v==="ignored")) continue;
-      const [a,b] = pair.map(({result},i) => ["unavailable","unobservable","ignored"].includes([statusA,statusB][i]) ? null : result.parameters[key]*scale);
       const baseline = window.BuckDeviceBaseline?.value(key) ?? null;
       rows.push({key,label:tr(label),unit,baseline,a,b,statusA,statusB});
     }
@@ -317,6 +324,10 @@ document.addEventListener("DOMContentLoaded", () => {
   function drawParameters() {
     const container=input("parameters");
     container.replaceChildren();
+    if (!isFault()) {
+      trends.render(currentScope, input("method").value, runs);
+      return;
+    }
     const rows=parameterRows();
     input("scale-note").hidden=rows.length===0;
     for (const {key,label,unit,baseline,a,b,statusA,statusB} of rows) {
@@ -382,12 +393,16 @@ document.addEventListener("DOMContentLoaded", () => {
       const svg=input(id), wrap=svg.parentElement, title=wrap.previousElementSibling;
       const a=hasChannel(loaded[0],key), b=hasChannel(loaded[1],key);
       title.hidden=wrap.hidden=!a && !b;
-      title.querySelector("small").textContent=a===b ? unit : tr(a ? "仅 A" : "仅 B")+" · "+unit;
+      title.querySelector("small").textContent=unit;
+      const legend=title.querySelector(".chart-legend");
+      legend.replaceChildren();
+      if (a) legend.append(chartKey(tr(loaded[0].model_reference ? "七参数模型参考" : b ? "参考波形 A" : "仅 A")));
+      if (b) legend.append(chartKey(tr(a ? "待测波形 B" : "仅 B"),"dashed"));
       if (wrap.hidden) svg.replaceChildren();
     }
     const model=useModel(), replay=loaded[0]?.model_reference;
     input("wave-a").hidden=model;
-    ui(input("wave-a").closest("label").querySelector(".compare-swatch + span"),model ? "七参数模型参考" : "参考波形 A");
+    ui(input("wave-a").closest("label").querySelector("span"),model ? "七参数模型参考" : "参考波形 A");
     input("healthy-reference").closest("label").hidden=model;
     input("diagnose").hidden=model;
     input("replay-info").hidden=!model;
@@ -525,7 +540,9 @@ document.addEventListener("DOMContentLoaded", () => {
   input("healthy-reference").addEventListener("change",()=>{ invalidateActions(); diagnosis=null; render(); });
   input("conclusion").addEventListener("change",()=>{ invalidateActions(); render(); });
   for(const action of ["diagnose","explain","export"]) input(action).addEventListener("click",()=>void execute(action));
-  get("comparison-panel").addEventListener("change",()=>{selectionRevision++;});
+  panel.addEventListener("change",event=>{
+    if (!event.target.closest("#compare-trends")) selectionRevision++;
+  });
   mode.addEventListener("change",()=>{selectionRevision++;setMode();});
   function requestMaintenanceGuide() {
     const csvStatus=state.dataset ? (state.mapping?.pwm ? "pwm_mapped" : "csv_loaded") : "no_csv";
@@ -560,6 +577,7 @@ document.addEventListener("DOMContentLoaded", () => {
     clearPendingGuide();
     resetAssessment();
     panel.dataset.view = view;
+    if (isFault()) trends.hide();
     input("maintenance").setAttribute("aria-pressed", String(!isFault()));
     input("fault").setAttribute("aria-pressed", String(isFault()));
     manualOptions();
@@ -575,8 +593,8 @@ document.addEventListener("DOMContentLoaded", () => {
       setMode(false);
       void loadPair();
     }
-    input(view).focus();
-    get("analysis-panel").scrollTop=0;
+    input(view).focus({preventScroll:true});
+    input(view).scrollIntoView({block:"nearest"});
   }
   function openFaultView() {
     openView("fault");

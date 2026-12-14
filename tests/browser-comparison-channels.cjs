@@ -29,6 +29,35 @@ const {chromium}=require(require.resolve('playwright-core',{paths:[__dirname,pat
         await page.locator('#view-full').click();
       } else assert.equal(await page.locator('#pwm-chart path').count(),0);
     }
+    async function checkTraces(selector,styles) {
+      const traces=await page.locator(selector).evaluate(svg=>{
+        const keys=svg.parentElement.previousElementSibling.querySelectorAll('.chart-key');
+        return {
+          dashed:[...keys].map(k=>k.classList.contains('dashed')),
+          swatches:[...keys].map(k=>getComputedStyle(k,'::before').background),
+          colors:[...svg.querySelectorAll('path')].map(p=>getComputedStyle(p).stroke),
+          patterns:[...svg.querySelectorAll('path')].map(p=>p.getAttribute('stroke-dasharray') || 'none')
+        };
+      });
+      assert.deepEqual(traces.patterns,styles,selector);
+      assert.deepEqual(traces.dashed,styles.map(s=>s!=='none'),selector);
+      assert.deepEqual(traces.colors,styles.length===2 ? ['rgb(18, 101, 176)','rgb(212, 92, 11)'] : styles.map(()=>'rgb(0, 0, 0)'),selector);
+      assert(traces.swatches.every((s,i)=>s.includes(traces.colors[i])),selector);
+    }
+    // The prediction overlay can appear on either signal independently.
+    await page.evaluate(()=>{
+      const {current_A,voltage_V}=state.chart;
+      state.chart={...state.chart,predicted_current_A:current_A.slice(),predicted_voltage_V:voltage_V.slice()};
+      drawCharts();
+    });
+    await checkTraces('#current-chart',['none','5 3']);
+    await checkTraces('#voltage-chart',['none','5 3']);
+    await checkTraces('#pwm-chart',['none']);
+    await page.evaluate(()=>{delete state.chart.predicted_voltage_V;drawCharts();});
+    await checkTraces('#current-chart',['none','5 3']);
+    await checkTraces('#voltage-chart',['none']);
+    await page.evaluate(()=>{delete state.chart.predicted_current_A;drawCharts();});
+    await checkTraces('#current-chart',['none']);
     await page.locator('#comparison-mode').selectOption('compare');
     const ids=await page.evaluate(()=>Object.fromEntries(BuckDevices.listWaves().map(w=>[w.filename,w.id])));
     for(const [a,b,expected] of [[1,2,['5 3']],[2,1,['none']],[2,4,['none','5 3']],[1,3,[]]]) {
@@ -44,12 +73,14 @@ const {chromium}=require(require.resolve('playwright-core',{paths:[__dirname,pat
         return JSON.stringify(paths.map(p=>p.getAttribute('stroke-dasharray')))===JSON.stringify(expected);
       },expected);
       assert.equal(await page.locator('#compare-pwm-wrap').isVisible(),expected.length>0);
+      await checkTraces('#compare-current',['none','5 3']);
+      await checkTraces('#compare-voltage',['none','5 3']);
+      await checkTraces('#compare-pwm',expected);
       if (expected.length===1) {
         const label=await page.locator('#compare-pwm-title').innerText();
         assert.match(label,a%2===0 ? /仅 A|A only/ : /仅 B|B only/);
         assert.equal(await page.locator('#compare-pwm').getAttribute('aria-labelledby'),'compare-pwm-title');
       }
-      for(const id of ['current','voltage']) assert.equal(await page.locator('#compare-'+id+' path').count(),2);
     }
     const outcome=await page.evaluate(async ids=>{
       const ready=BuckDeviceBaseline.ready;

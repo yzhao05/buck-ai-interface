@@ -56,9 +56,10 @@ const {chromium} = require(require.resolve('playwright-core',{paths:[__dirname,p
     for (const [side,name] of [['a','B'],['b','C']]) {
       assert((await page.locator('#compare-wave-'+side+' option:checked').textContent()).includes('PANN_'+name+'_MeasuredGate_compact.csv'));
     }
-    await page.waitForFunction(()=>document.querySelector('[data-parameter="L_H"] .baseline')?.textContent.includes('68'));
+    await page.waitForFunction(()=>document.querySelector('#trend-charts [data-parameter="L_H"] .baseline')?.textContent.includes('68'));
+    assert.equal(await page.locator('#trend-charts svg').count(),2);
     for (const key of await page.evaluate(()=>BuckCircuit.parts.map(p=>p[0]))) {
-      assert.equal(await page.locator('[data-parameter="'+key+'"] .compare-param-line').count(),3);
+      assert.equal(await page.locator('#trend-options input[value="'+key+'"]').count(),1);
     }
     if (process.env.PANN_COMPARISON_REPORT) {
       await page.locator('#compare-export').click();
