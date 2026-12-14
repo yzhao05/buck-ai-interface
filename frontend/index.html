@@ -137,7 +137,10 @@
       <div id="notice" class="notice" hidden><span id="notice-text" role="status"></span><button type="button" id="close-notice" class="icon-button notice-close" aria-label="关闭提示" title="关闭提示">×</button></div>
       <div class="chat-messages" id="chat-messages" aria-live="polite">
         <div class="welcome"><span class="eyebrow">LET’S INVESTIGATE</span><h3>上传仿真波形，<br>识别电感、电容和电阻。</h3><p>选择 PANN 或加权积分方法计算 L、C、R，向 AI 提问，分析辨识误差并获取参数调整建议。</p></div>
-        <div class="suggestions"><button data-prompt="请分析当前波形的特点和需要注意的问题">理解我的仿真波形 <span>↗</span></button><button data-prompt="请分析当前结果的误差原因，并给出下一轮修改计划">分析误差，规划下一步 <span>↗</span></button><button type="button" id="open-maintenance" aria-controls="comparison-panel">进入维护和故障分析 <span>↗</span></button></div>
+        <div class="suggestions"><button data-prompt="请分析当前波形的特点和需要注意的问题">理解我的仿真波形 <span>↗</span></button><button data-prompt="请分析当前结果的误差原因，并给出下一轮修改计划">分析误差，规划下一步 <span>↗</span></button>
+          <button type="button" id="open-maintenance" aria-controls="comparison-panel">维护分析 <span aria-hidden="true">↗</span></button>
+          <button type="button" id="open-fault-diagnosis" aria-controls="comparison-panel">故障诊断 <span aria-hidden="true">↗</span></button>
+        </div>
       </div>
       <input id="identification-plan-state" type="hidden">
       <section id="identification-plan" class="identification-plan" hidden aria-live="polite">
@@ -187,8 +190,12 @@
     </main>
     <aside class="main-panel" id="analysis-panel" aria-label="波形与辨识结果" hidden>
       <div class="pane-controls page-heading"><span class="eyebrow">WAVEFORM INTELLIGENCE</span><div class="comparison-heading"><h2 id="analysis-heading">波形与辨识结果</h2><label class="comparison-mode-box"><span aria-hidden="true">⌄</span><select id="comparison-mode" aria-label="右栏视图" title="右栏视图"><option value="single">波形与辨识结果</option><option value="compare">波形与辨识结果对比</option></select></label></div><button type="button" id="toggle-right-pane" class="section-toggle" aria-controls="analysis-panel" aria-expanded="true" aria-label="收起右栏" title="收起右栏">›</button><p id="analysis-description">查看测量波形、模型预测与验证误差。</p><span class="pane-rail-label">波形与结果</span></div>
-      <div id="comparison-panel" hidden>
-        <section class="card comparison-card" aria-labelledby="device-baseline-title">
+      <div id="comparison-panel" data-view="maintenance" hidden>
+        <div class="comparison-entries" role="group" aria-label="分析类型">
+          <button type="button" id="compare-maintenance" aria-pressed="true">维护分析</button>
+          <button type="button" id="compare-fault" aria-pressed="false">故障诊断</button>
+        </div>
+        <section class="card comparison-card maintenance-only" aria-labelledby="device-baseline-title">
           <h2 id="device-baseline-title">设备基准参数</h2>
           <p class="field-note"><span>填写当前设备已确认的七个参数。</span> <strong id="baseline-device"></strong></p>
           <form id="baseline-form">
@@ -233,14 +240,14 @@
         </section>
         <section class="card comparison-card" aria-labelledby="comparison-conclusion-title">
           <h2 id="comparison-conclusion-title">对比结论</h2>
-          <label><span>参考波形来源</span><select id="compare-reference-source">
+          <label class="maintenance-only"><span>参考波形来源</span><select id="compare-reference-source">
             <option value="auto">自动 · 已保存七参数时生成模型参考</option>
             <option value="measured">实测 · 使用参考波形 A</option>
           </select></label>
           <p id="compare-replay-info" class="field-note" role="status" hidden></p>
-          <label class="compare-confirm"><input type="checkbox" id="compare-healthy-reference"><span>已确认 A 是相同初态、同工况的健康波形</span></label>
-          <button type="button" class="button secondary small" id="compare-diagnose" disabled>检测波形差异原因</button>
-          <p class="field-note" id="compare-diagnosis" role="status"></p>
+          <label class="compare-confirm fault-only"><input type="checkbox" id="compare-healthy-reference"><span>已确认 A 是相同初态、同工况的健康波形</span></label>
+          <button type="button" class="button secondary small fault-only" id="compare-diagnose" disabled>检测波形差异原因</button>
+          <p class="field-note fault-only" id="compare-diagnosis" role="status"></p>
           <label><span>人工判定</span><select id="compare-conclusion"></select></label>
           <div class="result-actions">
             <button type="button" class="button subtle small" id="compare-explain" disabled>让 Agent 解释对比结果</button>

@@ -46,6 +46,8 @@ const {chromium}=require(require.resolve('playwright-core',{paths:[__dirname,pat
     assert(updated.voltage_rmse_V > 0.001);
     console.log('Changing only C to 330 uF:',updated.voltage_rmse_V,'V');
     await page.locator('#compare-reference-source').selectOption('measured');
+    assert(await page.locator('#compare-healthy-reference').isHidden());
+    await page.locator('#compare-fault').click();
     assert(await page.locator('#compare-healthy-reference').isVisible());
     assert(await page.locator('#compare-replay-info').isHidden());
     assert.deepEqual(errors,[]);

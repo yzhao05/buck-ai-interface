@@ -34,7 +34,9 @@ function fixture(name, header) {
     assert(await fault.isHidden());
     assert(await page.locator('#fault-choose').isDisabled());
     await page.locator('#comparison-mode').selectOption('compare');
-    assert.equal(await page.locator('#comparison-panel > :last-child').getAttribute('id'),'fault-panel');
+    assert(await fault.isHidden());
+    await page.locator('#compare-fault').click();
+    assert(await fault.isVisible());
     const mapReceipt=await page.evaluate(async()=>{
       const id=crypto.randomUUID();
       return BuckWorkspaceCommands.apply({id,steps:[{op:'expand',target:'fault-map'}]},

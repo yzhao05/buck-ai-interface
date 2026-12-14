@@ -5,7 +5,7 @@ const fixture = require('./harness-browser-fixture.cjs');
 (async () => {
   const browser = await chromium.launch({channel:'chrome', headless:true});
   try {
-    for (const [language, status] of [['zh','no_csv'], ['en','csv_loaded'], ['zh','pwm_mapped']]) {
+    for (const [language, status, fault] of [['zh','no_csv',false], ['en','csv_loaded',false], ['zh','pwm_mapped',true], ['en','no_csv',true]]) {
       const page = await browser.newPage();
       const calls = [], errors = [];
       page.on('pageerror', error => errors.push(error.message));
@@ -29,8 +29,10 @@ const fixture = require('./harness-browser-fixture.cjs');
         $('chat-pdf').value = JSON.stringify({name:'draft.pdf',text:'Pending question about this manual'});
         renderChatImages();
       });
-      const entry = page.locator('#open-maintenance');
-      assert.match(await entry.innerText(), language === 'en' ? /Open maintenance and fault analysis/ : /进入维护和故障分析/);
+      const maintenance = page.locator('#open-maintenance'), diagnosis = page.locator('#open-fault-diagnosis');
+      assert.match(await maintenance.innerText(), language === 'en' ? /Maintenance/ : /维护分析/);
+      assert.match(await diagnosis.innerText(), language === 'en' ? /Fault Diagnosis/ : /故障诊断/);
+      const entry = fault ? diagnosis : maintenance;
       if (language === 'en') {
         await page.evaluate(() => {state.connected=false; controls();});
         await entry.click();
@@ -43,7 +45,7 @@ const fixture = require('./harness-browser-fixture.cjs');
         await entry.click();
         await entry.click();
         assert.equal(await page.locator('#comparison-mode').inputValue(),'compare');
-        assert.match(await page.locator('#notice-text').innerText(),/当前任务结束后/);
+        assert.match(await page.locator('#notice-text').innerText(), language === 'en' ? /current task finishes/ : /当前任务结束后/);
         assert.equal(calls.length,0);
         await page.locator('#comparison-mode').selectOption('single');
         await page.evaluate(() => {state.syncBusy=false; controls();});
@@ -62,7 +64,11 @@ const fixture = require('./harness-browser-fixture.cjs');
       assert.equal(calls[0].maintenance_guide,status);
       assert.equal(calls[0].pdf,undefined);
       assert.equal(await page.locator('#comparison-mode').inputValue(),'compare');
-      assert.equal(await page.locator('#fault-panel').isVisible(),status !== 'no_csv');
+      assert.equal(await page.locator('#fault-panel').isVisible(),fault && status !== 'no_csv');
+      assert.match(calls[0].message, fault ? /Fault Diagnosis|故障诊断/ : /Maintenance|维护分析/);
+      assert.equal(await page.locator('#compare-diagnose').isVisible(),fault);
+      assert.equal(await page.locator('#baseline-form').isVisible(),!fault);
+      assert.equal(await page.locator('#comparison-panel').getAttribute('data-view'),fault ? 'fault' : 'maintenance');
       assert.equal(await page.locator('#chat-input').inputValue(),'Draft question');
       assert.equal(await page.evaluate(() => chatPdf()?.name),'draft.pdf');
       if (status !== 'no_csv') {

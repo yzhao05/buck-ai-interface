@@ -128,7 +128,7 @@ html[lang="en"] .result-actions { flex-wrap: wrap; }
 .welcome .eyebrow { font-size: 10px; letter-spacing: 2px; }
 .welcome h3 { font-size: 33px; line-height: 1.6; margin: 17px 0; }
 .welcome p { font-size: 13px; line-height: 2; max-width: 620px; }
-.suggestions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.suggestions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .suggestions button { font-size: 11px; line-height: 1.8; padding: 15px 12px; align-items: center; }
 .workspace { --chat-control-gutter: max(28px, calc((100% - 760px) / 2)); }
 .chat-compose { margin: 12px var(--chat-control-gutter) 8px; border-radius: 13px; container-type: inline-size; }
@@ -164,7 +164,8 @@ html[lang="en"] .result-actions { flex-wrap: wrap; }
 .reply-timer { margin-inline-start: auto; font-variant-numeric: tabular-nums; white-space: nowrap; }
 :is(.identification-open, .waveform-open) .chat-messages { padding: 30px 25px 22px; }
 :is(.identification-open, .waveform-open) .welcome h3 { font-size: 26px; }
-:is(.identification-open, .waveform-open) .suggestions { grid-template-columns: 1fr; }
+.suggestions :is(#open-maintenance, #open-fault-diagnosis) { color: var(--teal); font-weight: 600; border-color: #b3d7d1; background: #f5fbfa; }
+.suggestions :is(#open-maintenance, #open-fault-diagnosis):hover { background: #e3f4f1; border-color: var(--teal); }
 .workspace:is(.identification-open, .waveform-open) { --chat-control-gutter: 22px; }
 .main-panel .page-heading { align-items: flex-start; margin-bottom: 20px; }
 .main-panel .page-heading h2 { font-size: 20px; font-weight: 600; margin: 8px 0; }

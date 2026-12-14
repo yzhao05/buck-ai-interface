@@ -50,7 +50,8 @@ const BuckFault = (() => {
     if (subject !== currentSubject()) {
       subject = currentSubject(); clearResult();
     }
-    const visible = !document.getElementById("comparison-panel").hidden && Boolean(state.dataset);
+    const panel = document.getElementById("comparison-panel");
+    const visible = !panel.hidden && panel.dataset.view === "fault" && Boolean(state.dataset);
     field("panel").hidden = !visible;
     field("subject-name").textContent = state.dataset?.filename || "";
     const locked = !visible || historyLocked() || !state.connected || working;

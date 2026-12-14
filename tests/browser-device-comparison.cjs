@@ -88,6 +88,17 @@ const sample = (name, filename) => ({
     assert.equal(await page.locator('#compare-run-b').inputValue(), second);
     await page.waitForFunction(() => ['compare-current','compare-voltage'].every(id =>
       document.getElementById(id)?.querySelectorAll('polyline,path').length >= 2));
+    const conclusion = page.locator('#compare-conclusion');
+    const options = () => conclusion.evaluate(el => [...el.options].map(o => o.value));
+    assert.deepEqual(await options(), ['', 'healthy','inductance_loss','capacitance_loss','lc_loss','capacitor_esr','unresolved']);
+    await conclusion.selectOption('capacitor_esr');
+    await page.locator('#compare-fault').click();
+    assert.equal(await conclusion.inputValue(), '');
+    assert.deepEqual(await options(), ['', 'healthy','capacitor_leakage','capacitor_short','capacitor_open',
+      'intermittent_contact','winding_open','shorted_turns','core_damage','mosfet_open','mosfet_short',
+      'diode_open','diode_short','gate_drive_loss','gate_source_damage','output_load_step','unresolved']);
+    assert.equal(await page.locator('#compare-wave-a').inputValue(), ids['baseline.csv']);
+    assert.equal(await page.locator('#compare-wave-b').inputValue(), ids['test.csv']);
     await page.locator('#compare-healthy-reference').check();
     const diagnosis = page.waitForResponse(r => r.url().includes('/api/comparisons/diagnose') && r.request().method() === 'POST');
     await page.locator('#compare-diagnose').click();
@@ -143,6 +154,13 @@ const sample = (name, filename) => ({
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth+1));
     await page.setViewportSize({width:1600,height:1050});
     await page.locator('#language-toggle').click();
+    await page.locator('#compare-maintenance').click();
+    assert.equal(await conclusion.inputValue(), '');
+    assert(await page.locator('#fault-panel').isHidden());
+    assert(await page.locator('#compare-diagnose').isHidden());
+    assert.equal(await page.locator('#compare-healthy-reference').isChecked(),false);
+    assert.equal(await page.locator('#compare-diagnosis').textContent(), '');
+    assert(await page.locator('#compare-downloads').isHidden());
     const priorConversation = await page.evaluate(() => activeConversation.id);
     await device('Bench B');
     await baseline.locator('input:enabled').first().waitFor();

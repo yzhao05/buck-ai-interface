@@ -330,7 +330,8 @@ async def _answer(request, invoke, *, local_files=False):
     if request.maintenance_guide:
         context = {"analysis_scope": "maintenance_guide", "csv_status": request.maintenance_guide}
         scope_prompt = ("\nGive a short numbered walkthrough in the requested language using the UI instructions below. "
-                        "Cover where to upload the CSV first, how to analyze the manual second, then walk through comparison and fault detection. "
+                        "Focus only on the entry requested in the message. For Maintenance cover CSV import, manuals and parameter degradation. "
+                        "For Fault Diagnosis cover CSV import, measured gate mapping, healthy references and fault detection. "
                         "Use csv_status to identify the next step. Explain missing inputs and button availability. "
                         "Only describe the workflow; never imply a file, manual or fault has already been analyzed.\n" + MAINTENANCE_GUIDE[request.language])
     question = request.message

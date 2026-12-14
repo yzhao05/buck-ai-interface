@@ -12,8 +12,11 @@ document.addEventListener("DOMContentLoaded", () => {
   const mode = get("comparison-mode");
   const active = () => mode.value === "compare";
   const statusLabels = {estimated:"估计", fixed:"固定", ignored:"忽略", weak:"弱可辨识", unobservable:"不可辨识", unavailable:"无数据", unknown:"状态未知"};
-  const manualLabels = {healthy:"健康", inductance_loss:"电感性能衰退", capacitance_loss:"有效容量下降",
-    lc_loss:"电感与电容性能衰退", ...BuckFault.candidates, unresolved:"原因待定"};
+  const panel = get("comparison-panel");
+  const isFault = () => panel.dataset.view === "fault";
+  const {capacitance_loss, capacitor_esr, output_load_step, unresolved, ...faultLabels} = BuckFault.candidates;
+  const maintenanceLabels = {inductance_loss:"电感性能衰退", capacitance_loss,
+    lc_loss:"电感与电容性能衰退", capacitor_esr};
   const methodNames = {circuit_fit:"开关电路波形拟合", pann:"PANN", weighted_integral:"抗噪加权积分", integral:"积分辨识"};
   let currentScope, catalogKey, loadVersion = 0, actionController = null;
   let ids = {}, waves = [], runs = [], loaded = [], loading = false, loadError = "", actionMessage = "";
@@ -22,12 +25,21 @@ document.addEventListener("DOMContentLoaded", () => {
   let autoSelectWaves = true;
   let replayRequest;
   let selectionRevision=0;
-  const useModel = () => input("reference-source").value === "auto" && Boolean(window.BuckDeviceBaseline?.parameters());
+  const useModel = () => !isFault() && input("reference-source").value === "auto" && Boolean(window.BuckDeviceBaseline?.parameters());
 
   function manualOptions() {
     const select = input("conclusion"), saved = select.value;
-    select.replaceChildren(new Option(tr("未判定"), ""),
-      ...Object.entries(manualLabels).map(([key, value]) => new Option(tr(value), key)));
+    select.replaceChildren(new Option(tr("未判定"), ""), new Option(tr("健康"), "healthy"));
+    function addOptions(labels, title) {
+      const group = title ? document.createElement("optgroup") : select;
+      if (title) { group.label = tr(title); select.append(group); }
+      for (const [key, value] of Object.entries(labels)) group.append(new Option(tr(value), key));
+    }
+    if (isFault()) {
+      addOptions(faultLabels, "器件故障");
+      addOptions({output_load_step}, "工况变化");
+    } else addOptions(maintenanceLabels);
+    select.add(new Option(tr("原因待定"), "unresolved"));
     select.value = saved;
   }
 
@@ -135,7 +147,7 @@ document.addEventListener("DOMContentLoaded", () => {
     populate(type, rows);
   }
 
-  const guideWaiting="已打开维护和故障分析。当前任务结束后，助手会在本会话中发送操作指南。";
+  const guideWaiting="当前任务结束后，助手会在本会话中发送操作指南。";
   let pendingGuideScope = null;
   function clearPendingGuide() {
     if (pendingGuideScope && get("notice-text").textContent===tr(guideWaiting)) notice();
@@ -338,7 +350,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const twoRuns = selectedRuns().every(Boolean), twoWaves = loaded.length === 2;
     const busy = loading || Boolean(actionController);
     input("healthy-reference").disabled = !hasGateFiles();
-    input("diagnose").disabled = busy || !state.connected || !hasGateFiles() || !input("healthy-reference").checked;
+    input("diagnose").disabled = !isFault() || busy || !state.connected || !hasGateFiles() || !input("healthy-reference").checked;
     input("conclusion").disabled = !twoRuns && !twoWaves;
     input("explain").disabled = busy || historyLocked() || !state.connected || (!twoRuns && !twoWaves);
     input("export").disabled = busy || !state.connected || (!twoRuns && !twoWaves);
@@ -346,7 +358,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   function renderDiagnosis() {
     const out = input("diagnosis");
-    if (useModel()) { ui(out,""); return; }
+    if (!isFault()) { ui(out,""); return; }
     if (!diagnosis) {
       ui(out, loaded.length === 2 && !hasGateFiles() ? "自动故障分析需要两份原始 CSV 和实际门极映射。" : "");
       return;
@@ -408,7 +420,7 @@ document.addEventListener("DOMContentLoaded", () => {
         mode:opts.mode || "",mapping:r.mapping,created:run.created,metrics:r.metrics};
     }) : [];
     return {workspace:{id:workspace.id,name:workspace.name}, waves,runs:results,parameters:parameterRows(),
-      assessment:{manual:manual || null,manual_label:manual ? tr(manualLabels[manual]) : null,
+      assessment:{manual:manual || null,manual_label:manual ? input("conclusion").selectedOptions[0].textContent : null,
         reference_healthy:input("healthy-reference").checked,diagnosis}};
   }
 
@@ -449,7 +461,8 @@ document.addEventListener("DOMContentLoaded", () => {
     const compare=active(), heading=compare ? "波形与辨识结果对比" : "波形与辨识结果";
     ui(get("analysis-heading"), heading);
     BuckI18n.attr(get("analysis-panel"),"aria-label",heading);
-    ui(get("analysis-description"), compare ? "对比当前设备的两次波形与参数辨识记录。" : "查看测量波形、模型预测与验证误差。");
+    ui(get("analysis-description"), !compare ? "查看测量波形、模型预测与验证误差。" :
+      isFault() ? "对比健康与待测波形，检查器件故障和负载变化。" : "对比基准参数和辨识结果，评估电感、电容及串联阻抗的变化。");
     get("analysis-panel").classList.toggle("comparing",compare);
     get("comparison-panel").hidden=!compare;
     if (!compare) clearPendingGuide();
@@ -458,7 +471,7 @@ document.addEventListener("DOMContentLoaded", () => {
       if (sync) {
         const previousVersion=loadVersion;
         autoSelectWaves=true; catalogKey=null; syncRecords();
-        if (useModel() && previousVersion===loadVersion) void loadPair();
+        if (previousVersion===loadVersion && (useModel() || (ids["wave-a"] && ids["wave-b"] && !loaded.length && !loading))) void loadPair();
       }
       render();
     } else {
@@ -504,7 +517,7 @@ document.addEventListener("DOMContentLoaded", () => {
   }
   document.addEventListener("buck-baseline-change",()=>{
     if (!active()) return;
-    if (input("reference-source").value==="auto") refreshReference();
+    if (!isFault() && input("reference-source").value==="auto") refreshReference();
     else { invalidateActions(); render(); }
   });
   input("reference-source").addEventListener("change",refreshReference);
@@ -516,7 +529,9 @@ document.addEventListener("DOMContentLoaded", () => {
   mode.addEventListener("change",()=>{selectionRevision++;setMode();});
   function requestMaintenanceGuide() {
     const csvStatus=state.dataset ? (state.mapping?.pwm ? "pwm_mapped" : "csv_loaded") : "no_csv";
-    void sendMessage(tr("请指导我上传 CSV、分析器件手册，并一步步使用维护和故障分析。"), {maintenanceGuide:csvStatus});
+    const prompt = isFault() ? "请指导我使用故障诊断，了解如何导入待测 CSV、选择健康参考并检查器件故障。" :
+      "请指导我使用维护分析，了解如何导入 CSV、查阅器件手册和对比参数退化。";
+    void sendMessage(tr(prompt), {maintenanceGuide:csvStatus});
   }
   function resumeMaintenanceGuide() {
     if (!pendingGuideScope || historyLocked()) return;
@@ -527,24 +542,52 @@ document.addEventListener("DOMContentLoaded", () => {
       clearPendingGuide();
       if (!sameView) return;
       if (!state.connected) {
-        notice("已打开维护和故障分析。请连接后端后再次点击入口，获取操作指南。");
+        notice("请连接后端后再次点击入口，获取操作指南。");
         return;
       }
       requestMaintenanceGuide();
     });
   }
-  function openFaultView() {
+  function selectView(view) {
+    if (panel.dataset.view === view) return;
+    ++selectionRevision;
+    ++loadVersion;
+    replayRequest?.abort();
+    replayRequest=null;
+    loaded=[];
+    loading=false;
+    loadError="";
+    clearPendingGuide();
+    resetAssessment();
+    panel.dataset.view = view;
+    input("maintenance").setAttribute("aria-pressed", String(!isFault()));
+    input("fault").setAttribute("aria-pressed", String(isFault()));
+    manualOptions();
+  }
+  function openView(view) {
     showWaveform();
+    const changed = panel.dataset.view !== view;
+    selectView(view);
     if (!active()) {
       mode.value="compare";
       mode.dispatchEvent(new Event("change"));
+    } else if (changed) {
+      setMode(false);
+      void loadPair();
     }
+    input(view).focus();
+    get("analysis-panel").scrollTop=0;
+  }
+  function openFaultView() {
+    openView("fault");
     const fault=get("fault-panel");
-    if (fault.hidden) mode.focus();
-    else {
+    if (!fault.hidden) {
       fault.open=true;
       fault.querySelector("summary").focus();
     }
+  }
+  for (const view of ["maintenance","fault"]) {
+    input(view).addEventListener("click", () => openView(view));
   }
   document.addEventListener("buck-stop-tasks",()=>{
     clearPendingGuide();
@@ -556,14 +599,17 @@ document.addEventListener("DOMContentLoaded", () => {
     replayRequest=null;
     updateButtons();
   });
-  get("open-maintenance").addEventListener("click", () => {
-    openFaultView();
+  get("open-maintenance").addEventListener("click", () => openWithGuide("maintenance"));
+  get("open-fault-diagnosis").addEventListener("click", () => openWithGuide("fault"));
+  function openWithGuide(view) {
+    openView(view);
+    if (isFault()) get("fault-panel").open=true;
     if (!state.connected) {
-      notice(tr("已打开维护和故障分析。请连接后端后再次点击入口，获取操作指南。"));
+      notice(tr("请连接后端后再次点击入口，获取操作指南。"));
       return;
     }
     if (!activeConversation) {
-      notice("已打开维护和故障分析。会话准备好后，再次点击入口即可获取操作指南。");
+      notice("会话准备好后，再次点击入口即可获取操作指南。");
       return;
     }
     if (historyLocked()) {
@@ -573,7 +619,7 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     clearPendingGuide();
     requestMaintenanceGuide();
-  });
+  }
   document.addEventListener("buck-device-change",syncRecords);
   document.addEventListener("buck-language-change",()=>{
     invalidateActions();
@@ -623,6 +669,8 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     const previous = {...ids}, previousSource=input("reference-source").value;
     showWaveform();
+    if (step.then==="diagnose") selectView("fault");
+    else if (step.reference_source==="auto") selectView("maintenance");
     mode.value="compare"; input("method").value=filter;
     if (step.reference_source) input("reference-source").value=step.reference_source;
     else if (step.wave_a || step.run_a || step.selection==="latest") input("reference-source").value="measured";
@@ -662,5 +710,5 @@ document.addEventListener("DOMContentLoaded", () => {
       input("wave-status").textContent, step.then==="export" ? tr("已生成对比报告。") : "",
       step.then==="diagnose" ? input("diagnosis").textContent : ""].filter(Boolean).join("\n");
   }
-  window.BuckComparisonView={openFaultView,updateButtons,resumeMaintenanceGuide,compareFromChat,sevenPann:run=>matchesMethod(run,"pann")};
+  window.BuckComparisonView={openView,openFaultView,updateButtons,resumeMaintenanceGuide,compareFromChat,sevenPann:run=>matchesMethod(run,"pann")};
 });

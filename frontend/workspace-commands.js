@@ -26,7 +26,9 @@ window.BuckWorkspaceCommands = (() => {
     if (element.closest("#circuit-dialog") && !$("circuit-dialog").open) $("edit-circuit").click();
     if (element.closest("#analysis-panel")) {
       showWaveform();
-      if (element.closest("#comparison-panel") && $("comparison-mode").value!=="compare") {
+      if (element.closest("#fault-panel,.fault-only")) BuckComparisonView.openView("fault");
+      else if (element.closest(".maintenance-only")) BuckComparisonView.openView("maintenance");
+      else if (element.closest("#comparison-panel") && $("comparison-mode").value!=="compare") {
         $("comparison-mode").value="compare"; $("comparison-mode").dispatchEvent(new Event("change"));
       }
       if (element.closest(".metrics-grid,.waveform-card,.results-card") && !element.closest("#comparison-panel") && $("comparison-mode").value!=="single") {
@@ -174,7 +176,7 @@ window.BuckWorkspaceCommands = (() => {
   }
   function selection() {
     return JSON.stringify(["comparison-mode","compare-method","compare-reference-source","compare-wave-a","compare-wave-b","compare-run-a","compare-run-b","compare-conclusion"]
-      .map(id=>$(id).value).concat($("compare-healthy-reference").checked,state.dataset?.sha256,state.mapping));
+      .map(id=>$(id).value).concat($("comparison-panel").dataset.view,$("compare-healthy-reference").checked,state.dataset?.sha256,state.mapping));
   }
   return {catalog,apply,selection,continuation};
 })();

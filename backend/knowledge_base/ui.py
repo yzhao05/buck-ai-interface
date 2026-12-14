@@ -46,14 +46,14 @@ entry('device-workspace', '导入波形下方的设备工作区',
       '在「导入波形」下方输入设备名称并按 Enter 即可选用这个工作区，也可点击旁边的箭头选择已有设备。'
       '输入设备名称后直接打开列表也会选用该名称。托管页面从同一私有归档恢复已同步的设备；刷新时先恢复当前会话，其余设备随后补入下拉列表。切换设备后，可点「加载上次波形」恢复该设备最近的 CSV。之后上传的 CSV 和完成的辨识归入所选设备。没有设备标记的旧记录归入默认工作区。', 'frontend/device-workspaces.js')
 entry('device-comparison', '波形与辨识结果对比：选择参考与待测记录',
-      'comparison-mode baseline-save baseline-reload compare-method compare-wave-a compare-wave-b compare-run-a compare-run-b compare-reference-source compare-healthy-reference compare-diagnose compare-conclusion compare-explain compare-export compare-pdf compare-json',
+      'comparison-mode compare-maintenance compare-fault baseline-save baseline-reload compare-method compare-wave-a compare-wave-b compare-run-a compare-run-b compare-reference-source compare-healthy-reference compare-diagnose compare-conclusion compare-explain compare-export compare-pdf compare-json',
       '两次结果对比 设备 波形叠加 参数趋势 健康 感性容性衰退 器件短路 开路 人工判定 解释 导出 comparison waveform overlay results',
-      '点击右栏标题旁的下箭头，选择「波形与辨识结果对比」。在当前设备的记录里选参考 A 和待测 B，查看测量波形叠加、两次辨识的参数值与状态。'
+      '点击右栏标题旁的下箭头，选择「波形与辨识结果对比」。选择「维护分析」查看基准与退化，或选「故障诊断」检查波形与器件故障。切换入口会清空人工判定和健康确认。在当前设备的记录里选参考 A 和待测 B，查看测量波形叠加、两次辨识的参数值与状态。'
       '波形对比上方的「设备基准参数」可保存当前设备已确认的 L、rL、Cw、C、rC、ESL 和 Ron。七项填齐后点击「保存基准参数」，切回同一设备可查看或更新。'
       '波形选择框下分别列出 A、B 可绘制的信号及数量。电感电流、输出电压和实际门极 PWM 按信号类型对齐。只有一侧含某个信号时，这张图只画该侧并标明「仅 A」或「仅 B」。'
       '各参数按设备基准、A、B 排列。结果标题右侧可选择辨识方法。PANN 七参数选择使用全部留空、实际门极 PWM 的完整功率级结果，按 CSV 内容和信号映射关联两侧波形。'
       '确认波形 A 为相同初态和工况的健康参考后，可用两份记录的实际门极、电流和电压检测变化，并查看候选原因。'
-      '在「对比结论」将参考波形来源设为 auto：已保存七参数时，用待测 B 从上电开始的实际 PWM 生成七参数模型参考，显示预测与实测绕组电流、端电压及时间加权 RMSE。Vin、固定负载和频率取匹配 B 的选中辨识记录，缺失时取左侧设置，模型采用标准反馈电路和 12 V 电容初态。单份 B 即可使用。要按实测健康 A 定位故障，选择 measured，再确认 A 的健康工况。'
+      '在「对比结论」将参考波形来源设为 auto：已保存七参数时，用待测 B 从上电开始的实际 PWM 生成七参数模型参考，显示预测与实测绕组电流、端电压及时间加权 RMSE。Vin、固定负载和频率取匹配 B 的选中辨识记录，缺失时取左侧设置，模型采用标准反馈电路和 12 V 电容初态。单份 B 即可使用。要按实测健康 A 定位故障，切到「故障诊断」，再确认 A 的健康工况。'
       '人工判定、波形检测和参数变化分别展示。让 Agent 解释或导出对比报告时会使用界面上所选的 A、B 记录。', 'frontend/comparison-view.js')
 entry('workspace-commands', '用 DeepSeek 对话操作工作台与发起对比', '',
       '聊天指令 发起对比 最近两次 选择波形 筛选方法 基准 对比报告 自然语言 workspace commands compare by chat',
@@ -67,7 +67,7 @@ entry('baseline-values', '保存当前设备的七项已确认基准', 'baseline
 entry('fault-diagnosis', '对比视图底部的器件故障检测与健康参考对照',
       'fault-panel fault-choose fault-file fault-map fault-time fault-current fault-voltage fault-pwm fault-time_unit fault-current_unit fault-voltage_unit fault-run',
       'MOSFET 开路 短路 电感 电容 二极管 负载突变 故障定位 原因 异常起点 健康波形 fault detection short open healthy reference measured gate',
-      '「器件故障检测」仅在右栏「波形与辨识结果对比」底部显示，需先导入待测 CSV。用户要求打开此栏时，切换到对比视图并展开 fault-panel；用户另外选择的健康参考 CSV 与当前导入的待测 CSV 配对。两份记录应具有相同工况、初态，均从启动开始，前五个开关周期应健康。'
+      '「器件故障检测」仅在右栏「波形与辨识结果对比」的「故障诊断」底部显示，需先导入待测 CSV。用户要求打开此栏时，切换到对比视图并展开 fault-panel；用户另外选择的健康参考 CSV 与当前导入的待测 CSV 配对。两份记录应具有相同工况、初态，均从启动开始，前五个开关周期应健康。'
       '分别核对时间、绕组电流、输出端电压、实际门极 PWM 四列及单位，点击「对比波形并检测故障」，即可查看异常起点和候选解释。'
       '可单独使用此功能。PANN 拟合误差和「需复核」评价只反映参数拟合。故障候选来自工况 C 的 PLECS 标定，依赖健康参考特征和异常后数据长度。'
       '正常负载改变也会引起波形变化；门极驱动丢失与栅源钳低等效时会同时列出。', 'frontend/fault-diagnosis.js')
@@ -155,7 +155,7 @@ MAINTENANCE_GUIDE = {
         '普通 PDF 问答最多支持 40 页、提取文本 24000 字符。长手册可只导出相关页，扫描页或曲线可附截图。若要整理手册供项目复用，在同一菜单选“用 OpenAI 整理手册并存入共享知识库”；'
         '选择 PDF 即启动共享导入，需后端已连接 OpenAI。在聊天框上方查看手册导入进度和保存结果；× 可收起该记录。'
         '需要拟合前检查时，切换右栏到“波形与辨识结果”，在“波形观测”旁点“分析波形”。可疑波形会打开对比页供排查，检查本身不会启动训练。'
-        '3. 用当前待测 CSV 直接检测：在右侧对比页底部展开“器件故障检测”，点“选择健康参考 CSV”。'
+        '3. 在右侧对比页按入口操作。「维护分析」可以填写设备基准参数，选同一方法的两条辨识结果，对比电感、电容量和电容串联阻抗，选择相应退化判定。「故障诊断」用当前待测 CSV 直接检测时，在该页底部展开“器件故障检测”，点“选择健康参考 CSV”。'
         '两份记录须同电路、同初态、同工况，从启动开始，有实际门极 PWM 和故障前健康波形。核对健康参考的四列及单位，点“对比波形并检测故障”查看异常时刻和候选原因。'
         '4. 需要对比解释或报告时，在上方选本设备的“参考波形 A”和“待测波形 B”，或选同一辨识方法的两条结果。'
         '要把 A/B 的故障检测结论用于对比，选两份含实际 PWM 的原始 CSV，核实并勾选 A 健康且初态、工况相同后，点“检测波形差异原因”。'
@@ -171,7 +171,7 @@ MAINTENANCE_GUIDE = {
         'Chat PDF attachments support up to 40 pages and 24,000 extracted characters. Export the relevant pages from a longer manual, or attach screenshots of scanned pages and plots. For project-wide reuse choose Import manual into shared knowledge base with OpenAI in the same menu. '
         'Selecting the PDF starts the shared import and requires an OpenAI connection on the backend. Follow Manual import progress above the input. The × hides that record. '
         'For a pre-fit check, switch the right panel to Waveforms & results and click Analyze waveform beside the waveform heading. A suspected issue opens the comparison view for investigation. The check does not start training. '
-        '3. To check the currently imported subject, open Component fault detection at the bottom of the comparison view and click Choose healthy reference CSV. '
+        '3. In Maintenance, save baseline parameters, select two results for the same method and assess changes in inductance, capacitance and ESR. In Fault Diagnosis, to check the currently imported subject, open Component fault detection at the bottom of that view and click Choose healthy reference CSV. '
         'Both runs must match in circuit, initial state and operating conditions, start at power-up and contain measured gate PWM and healthy pre-event samples. '
         'Check the four reference columns and units, then click Compare waveforms and detect faults to see the estimated onset and candidate causes. '
         '4. For an explanation or report, select Reference waveform A and Test waveform B above, or two identification results for the same method. '
@@ -181,11 +181,11 @@ MAINTENANCE_GUIDE = {
     ),
 }
 
-entry('maintenance-guide', '进入维护和故障分析：CSV、手册与操作步骤', 'open-maintenance',
+entry('maintenance-guide', '维护分析与故障诊断：CSV、手册与操作步骤', 'open-maintenance open-fault-diagnosis',
       '维护指南 上传CSV 分析厂家手册 步骤 maintenance walkthrough manual fault analysis', MAINTENANCE_GUIDE['zh'], 'frontend/comparison-view.js')
 entry('chat', 'AI 实验助手：输入、发送与快捷提问', 'chat-input send-chat chat-form chat-context chat-mode',
-      '提问 发送 快捷 理解我的仿真波形 分析误差 规划下一步 进入维护和故障分析 chat send prompt maintenance fault analysis',
-      '发送键左侧的聊天模型菜单可选择 DeepSeek 或 GPT-6.1 Terra。从下一条消息起使用所选模型，浏览器按后端地址记住选择。输入最多4000字符；发送箭头或Enter提交，Shift+Enter换行。欢迎区前两个快捷问题直接发送给助手。第三个按钮“进入维护和故障分析”打开当前设备的波形与辨识结果对比视图；会话忙时仍可进入，待当前任务结束后在同一设备和会话的对比页发送一份操作指南；空闲且已连接时直接发送；已导入待测数据时会展开器件故障检测。上下文标签表示关联数据。工具由Agent按问题与已有证据选择，不强制检索；执行辨识、改参数、仿真须依据明确请求。')
+      '提问 发送 快捷 理解我的仿真波形 分析误差 规划下一步 维护分析 故障诊断 chat send prompt maintenance fault analysis',
+      '发送键左侧的聊天模型菜单可选择 DeepSeek 或 GPT-6.1 Terra。从下一条消息起使用所选模型，浏览器按后端地址记住选择。输入最多4000字符；发送箭头或Enter提交，Shift+Enter换行。欢迎区前两个快捷问题直接发送给助手。“维护分析”和“故障诊断”分别打开参数退化和故障检测视图；会话忙时仍可进入，待当前任务结束后在同一设备和会话的对比页发送一份操作指南；空闲且已连接时直接发送；从故障诊断进入且已导入待测数据时会展开器件故障检测。上下文标签表示关联数据。工具由Agent按问题与已有证据选择，不强制检索；执行辨识、改参数、仿真须依据明确请求。')
 entry('reasoning', '回答模式：快速 / 思考', 'reasoning-mode',
       '快速模式 思考模式 reasoning thinking fast low high',
       '默认使用思考模式。DeepSeek 快速模式关闭思考，思考模式开启思考。GPT-6.1 Terra 快速模式使用轻度推理（low），思考模式使用高强度推理（high）。都可使用同一工具目录，应用不限制每条回答的耗时、费用和模型调用次数，输出长度由模型服务决定。不是计算方法，也不会切换PANN/积分。模式随会话保存。费用元数据保留在会话记录中，不在回答下方展示；它是本轮本地USD估算，不是DeepSeek账户账单或每日花费，不能与平台显示的人民币金额直接比较。完整响应按服务商返回的用量估算费用；DeepSeek 默认采用对应模型高峰价格，Terra 使用 OpenAI 标准价格，缓存输入单独计价。')
