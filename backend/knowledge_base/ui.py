@@ -44,6 +44,7 @@ entry('device-workspace', '导入波形下方的设备工作区',
       'device-workspace-input device-workspace-toggle device-workspace-list device-workspace-restore',
       '哪台设备 工作区 新建设备 切换设备 设备名 workspace device selector',
       '在「导入波形」下方输入设备名称并按 Enter 即可选用这个工作区，也可点击旁边的箭头选择已有设备。'
+      '点击工作区右侧的 × 并确认可从列表删除工作区，历史 CSV、辨识结果和基准保留。重新输入原名并按 Enter 可恢复，默认工作区请留空。仅剩默认工作区时无法删除。'
       '输入设备名称后直接打开列表也会选用该名称。托管页面从同一私有归档恢复已同步的设备；刷新时先恢复当前会话，其余设备随后补入下拉列表。切换设备后，可点「加载上次波形」恢复该设备最近的 CSV。之后上传的 CSV 和完成的辨识归入所选设备。没有设备标记的旧记录归入默认工作区。', 'frontend/device-workspaces.js')
 entry('device-comparison', '波形与辨识结果对比：选择参考与待测记录',
       'comparison-mode compare-maintenance compare-fault baseline-save baseline-reload compare-method compare-wave-a compare-wave-b compare-run-a compare-run-b compare-reference-source compare-healthy-reference compare-diagnose compare-conclusion compare-explain compare-export compare-pdf compare-json',

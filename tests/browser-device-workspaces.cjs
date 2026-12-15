@@ -69,6 +69,36 @@ function sample(name,offset) {
       await pickerTest.waitForFunction(()=>activeConversation && !historyLocked());
       await arrow.click();
       assert(await menu.getByRole("option",{name:"pann",exact:true}).isVisible());
+      const rows=menu.locator(".device-workspace-row");
+      const remove=name=>rows.filter({has:pickerTest.getByRole("option",{name,exact:true})}).locator(".device-workspace-remove");
+      const current=()=>pickerTest.evaluate(()=>BuckDevices.current().id);
+      assert.equal(await rows.count(),2);
+      assert.equal(await menu.locator(".device-workspace-remove").count(),2);
+      if (process.env.WORKSPACE_PREVIEW) await menu.screenshot({path:process.env.WORKSPACE_PREVIEW});
+      pickerTest.once("dialog",dialog=>dialog.dismiss());
+      await remove("pann").click();
+      assert.equal(await current(),"pann");
+      assert.equal(await rows.count(),2);
+      pickerTest.once("dialog",dialog=>dialog.accept());
+      await rows.first().locator(".device-workspace-remove").click();
+      assert.equal(await current(),"pann");
+      await pickerTest.reload();
+      await pickerTest.waitForFunction(()=>activeConversation && state.connected && !historyLocked());
+      await arrow.click();
+      assert.equal(await rows.count(),1);
+      assert.equal(await remove("pann").count(),1);
+      pickerTest.once("dialog",dialog=>dialog.accept());
+      await remove("pann").click();
+      assert.equal(await current(),"");
+      assert.deepEqual(await pickerTest.evaluate(()=>BuckDevices.listWaves().map(w=>w.filename)),["default.csv"]);
+      await arrow.click();
+      assert.equal(await rows.count(),1);
+      assert(await rows.first().locator(".device-workspace-remove").isDisabled());
+      await field.fill("pann");
+      await field.press("Enter");
+      await arrow.click();
+      assert.equal(await rows.count(),2);
+      assert.equal(await current(),"pann");
     } finally { await pickerTest.close(); }
     await choose("A"); await upload("a-first.csv",0); await upload("a-second.csv",.2);
     const previousEntry=await page.evaluate(async()=>(await historicalCsvEntries()).entries[0]);
@@ -145,6 +175,19 @@ function sample(name,offset) {
     await page.locator("#device-workspace-restore").click();await ready();
     assert.deepEqual(await names(),["a-first.csv","a-second.csv"]);
     assert.equal(await page.locator("#file-name").textContent(),"a-second.csv");
+    const menu=page.locator("#device-workspace-list");
+    await page.locator("#device-workspace-toggle").click();
+    page.once("dialog",dialog=>dialog.accept());
+    await menu.locator(".device-workspace-row").filter({has:page.getByRole("option",{name:"A",exact:true})})
+      .locator(".device-workspace-remove").click();
+    assert.equal(await page.evaluate(()=>state.dataset),null);
+    await page.reload();
+    await ready();
+    await page.locator("#device-workspace-toggle").click();
+    assert.equal(await menu.getByRole("option",{name:"A",exact:true}).count(),0);
+    assert.equal(await menu.getByRole("option",{name:"B",exact:true}).count(),1);
+    await choose("A");
+    assert.deepEqual(await names(),["a-first.csv","a-second.csv"]);
     assert.deepEqual(errors,[]);
     // A file whose signal mapping failed still belongs to the importing device.
     await page.route("**/api/analyze", route=>route.fulfill({status:422,json:{detail:"No matching signal"}}));

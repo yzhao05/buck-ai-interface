@@ -41,7 +41,8 @@ const {chromium}=require(require.resolve('playwright-core',{paths:[__dirname,pat
       });
       assert.deepEqual(traces.patterns,styles,selector);
       assert.deepEqual(traces.dashed,styles.map(s=>s!=='none'),selector);
-      assert.deepEqual(traces.colors,styles.length===2 ? ['rgb(18, 101, 176)','rgb(212, 92, 11)'] : styles.map(()=>'rgb(0, 0, 0)'),selector);
+      const singleColor=selector.startsWith('#compare-') ? 'rgb(0, 0, 0)' : 'rgb(24, 134, 117)';
+      assert.deepEqual(traces.colors,styles.length===2 ? ['rgb(18, 101, 176)','rgb(212, 92, 11)'] : styles.map(()=>singleColor),selector);
       assert(traces.swatches.every((s,i)=>s.includes(traces.colors[i])),selector);
     }
     // The prediction overlay can appear on either signal independently.

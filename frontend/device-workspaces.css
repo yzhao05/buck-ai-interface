@@ -6,5 +6,10 @@
 .device-workspace-field button { border:0; background:transparent; color:var(--muted); padding:0 12px; cursor:pointer; }
 .device-workspace-field button:focus-visible { outline-offset:-3px; }
 .device-workspace-list { position:absolute; z-index:6; inset:auto 0; margin-top:3px; max-height:14rem; overflow-y:auto; background:var(--surface,white); border:1px solid var(--line); border-radius:8px; box-shadow:0 4px 12px #22383e18; padding:4px; }
-.device-workspace-list button { text-align:left; display:block; width:100%; overflow-wrap:anywhere; border:0; background:transparent; padding:7px 9px; color:var(--ink); cursor:pointer; }
-.device-workspace-list button:hover,.device-workspace-list button[aria-selected="true"] { background:var(--bg,#f1f6f5); }
+.device-workspace-row { display:flex; align-items:center; border-radius:5px; }
+.device-workspace-row:hover,.device-workspace-row:has([aria-selected="true"]) { background:var(--bg,#f1f6f5); }
+.device-workspace-row button { border:0; background:transparent; cursor:pointer; }
+.device-workspace-row [role="option"] { flex:1; min-width:0; text-align:left; overflow-wrap:anywhere; padding:7px 9px; color:var(--ink); }
+.device-workspace-remove { flex:0 0 30px; height:30px; margin-right:3px; padding:0; font-size:19px; line-height:1; color:var(--muted); border-radius:5px; }
+.device-workspace-remove:is(:hover,:focus-visible):enabled { color:#b42318; background:#fee9e7; }
+.device-workspace-row .device-workspace-remove:disabled { cursor:not-allowed; opacity:.4; }

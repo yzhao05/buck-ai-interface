@@ -50,7 +50,13 @@ class DeviceWave(StrictModel):
     mapping: Mapping | None = None
 
 
+class WorkspaceVisibility(StrictModel):
+    updated: int = Field(ge=0, le=9007199254740991)
+    closed: bool
+
+
 class DeviceCatalog(StrictModel):
+    visibility: dict[DeviceName, WorkspaceVisibility] = Field(default_factory=dict)
     names: list[DeviceName] = Field(default_factory=list)
     waves: list[DeviceWave] = Field(default_factory=list)
     jobs: dict[str, DeviceName] = Field(default_factory=dict)
@@ -223,6 +229,15 @@ class ArchiveStore:
                 "waves": [device_waves[k] for k in sorted(device_waves)],
                 "jobs": {key: name for c in catalogs for key, name in c.get("jobs", {}).items()},
             }
+            # Keep closures across stale uploads, without changing ownership of files or runs.
+            visibility = {}
+            for catalog in catalogs:
+                for name, mark in catalog.get("visibility", {}).items():
+                    old = visibility.get(name)
+                    if old is None or (mark["updated"], mark["closed"]) > (old["updated"], old["closed"]):
+                        visibility[name] = mark
+            if visibility:
+                merged["device_catalog"]["visibility"] = visibility
             attachment = merged.get("attachment")
             if attachment and attachment.get("csvEpoch",0) != merged["file_epoch"]: merged["attachment"] = None
             encoded = json.dumps(merged,ensure_ascii=False)

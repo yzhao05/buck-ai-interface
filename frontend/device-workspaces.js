@@ -16,6 +16,16 @@ window.BuckDevices = (() => {
     if (activeConversation) all.set(activeConversation.id, activeConversation);
     return Array.from(all.values()).filter(r => !savedValue(conversationPrefix+"deleted:"+r.id));
   };
+  // Names can also come from old attachments and jobs. Only an explicit
+  // re-open should override a closure, even after syncing a stale archive.
+  function visibility(catalogs) {
+    const marks=new Map();
+    for (const c of catalogs) for (const [name,mark] of Object.entries(c?.visibility || {})) {
+      const old=marks.get(name);
+      if (!old || mark.updated>old.updated || (mark.updated===old.updated && mark.closed)) marks.set(name,mark);
+    }
+    return marks;
+  }
   function mergeCatalog(epoch, ...catalogs) {
     const names = new Set(), waves = new Map(), jobs = new Map();
     for (const c of catalogs) {
@@ -23,7 +33,8 @@ window.BuckDevices = (() => {
       for (const w of c?.waves || []) if (w.epoch===epoch) waves.set(w.id,w);
       for (const [id,name] of Object.entries(c?.jobs || {})) jobs.set(id,name);
     }
-    return {names:[...names].sort(), waves:[...waves.values()].sort((a,b)=>a.id.localeCompare(b.id)),
+    const marks=visibility(catalogs);
+    return {...(marks.size ? {visibility:Object.fromEntries(marks)} : {}), names:[...names].sort(), waves:[...waves.values()].sort((a,b)=>a.id.localeCompare(b.id)),
       jobs:Object.fromEntries([...jobs].sort(([a],[b])=>a.localeCompare(b)))};
   }
   function change(additions) {
@@ -102,25 +113,60 @@ window.BuckDevices = (() => {
     $("device-workspace-toggle").setAttribute("aria-expanded","false");
     input().setAttribute("aria-expanded","false");
   }
-  function deviceNames() {
+  function workspaceList() {
     const records=sources();
     const synced=activeConversation && conversationCache.get(activeConversation.id);
     if (synced && synced!==activeConversation && !savedValue(conversationPrefix+"deleted:"+synced.id)) records.push(synced);
-    return ["", ...new Set(records.flatMap(r=>[...(catalog(r).names || []),r.fields?.["device-workspace-value"],r.attachment?.device,
+    const marks=visibility(records.map(catalog));
+    const names=["", ...new Set(records.flatMap(r=>[...(catalog(r).names || []),r.fields?.["device-workspace-value"],r.attachment?.device,
       ...(catalog(r).waves || []).map(w=>w.device),...Object.values(catalog(r).jobs || {})]).filter(Boolean))];
+    const visible=names.filter(name=>!marks.get(name)?.closed);
+    return {marks,names:visible.length ? visible : [""]};
+  }
+  function availableWorkspace(name) {
+    const {names}=workspaceList();
+    return names.includes(name) ? name : names[0];
+  }
+  function setClosed(name,closed,marks) {
+    const updated=Math.max(Date.now(),(marks.get(name)?.updated || 0)+1);
+    change({visibility:{[name]:{updated,closed}}});
+  }
+  function removeWorkspace(name) {
+    if (!activeConversation || historyLocked()) return;
+    const {names,marks}=workspaceList();
+    if (!names.includes(name) || (!name && names.length===1)) return;
+    const hint=name ? tr("重新输入原名并按 Enter 可恢复。") : tr("清空名称并按 Enter 可恢复默认工作区。");
+    if (!window.confirm(tr("从列表删除工作区")+" “"+label(name)+"”?\n"+tr("保留历史 CSV、辨识结果和基准。")+hint)) return;
+    if (!persistConversation()) return;
+    setClosed(name,true,marks);
+    if (names.length===1) setClosed("",false,marks);
+    closeList();
+    if (name===selected()) activate(names.find(other=>other!==name) || "");
+    else persistConversation();
+    $("device-workspace-toggle").focus();
   }
   function refreshOptions() {
-    const menu=$("device-workspace-list"), names=new Set(deviceNames());
-    const existing=new Map(Array.from(menu.children,option=>[option.value,option]));
-    for (const [name,option] of existing) if (!names.has(name)) option.remove();
+    const menu=$("device-workspace-list"), {names}=workspaceList();
+    const existing=new Map(Array.from(menu.children,row=>[row.firstElementChild.value,row]));
+    for (const [name,row] of existing) if (!names.includes(name)) row.remove();
     for (const name of names) {
-      let option=existing.get(name);
-      if (!option) {
-        option=document.createElement("button");option.type="button";option.value=name;
-        option.setAttribute("role","option");option.onclick=()=>void switchTo(name);
-        menu.append(option);
+      let row=existing.get(name);
+      if (!row) {
+        row=document.createElement("div");
+        row.className="device-workspace-row";
+        const option=document.createElement("button"), remove=document.createElement("button");
+        option.type=remove.type="button";option.value=name;
+        option.setAttribute("role","option");option.onclick=()=>switchTo(name);
+        remove.className="device-workspace-remove";remove.textContent="×";
+        remove.onclick=()=>removeWorkspace(name);
+        row.append(option,remove);
       }
+      const [option,remove]=row.children;
       option.textContent=label(name);option.setAttribute("aria-selected",String(name===selected()));
+      remove.disabled=!name && names.length===1;
+      remove.title=remove.disabled ? tr("至少保留一个工作区") : tr("删除工作区")+" “"+label(name)+"”";
+      remove.setAttribute("aria-label",remove.title);
+      if (!row.parentNode) menu.insertBefore(row,name ? null : menu.firstChild);
     }
   }
   function openList() {
@@ -154,6 +200,11 @@ window.BuckDevices = (() => {
     if (name===selected()) {input().value=name;return;}
     if (name.length>100) {input().value=selected();notice(tr("设备名称最多可填写 100 个字符。"));return;}
     if (!persistConversation()) {input().value=selected();return;}
+    const {marks}=workspaceList();
+    if (marks.get(name)?.closed) setClosed(name,false,marks);
+    activate(name);
+  }
+  function activate(name) {
     const comparing=$("comparison-mode")?.value==="compare" && !$("analysis-panel").hidden;
     if (name) change({names:[name]});
     $("device-workspace-value").value=name;
@@ -186,7 +237,7 @@ window.BuckDevices = (() => {
     field.addEventListener("keydown",event=>{
       if (event.isComposing) return;
       if (event.key==="Enter") {event.preventDefault();void switchTo(field.value);}
-      if (event.key==="ArrowDown") {event.preventDefault();openList();menu.querySelector("button")?.focus();}
+      if (event.key==="ArrowDown") {event.preventDefault();openList();menu.querySelector('[role="option"]')?.focus();}
       if (event.key==="Escape") {field.value=selected();closeList();field.blur();}
     });
     field.addEventListener("blur",event=>{
@@ -194,12 +245,13 @@ window.BuckDevices = (() => {
     });
     group.addEventListener("focusout",event=>{if(!group.contains(event.relatedTarget))closeList();});
     menu.addEventListener("keydown",event=>{
-      const options=Array.from(menu.querySelectorAll("button")), index=options.indexOf(document.activeElement);
+      const selector=event.target.matches(".device-workspace-remove") ? ".device-workspace-remove" : '[role="option"]';
+      const options=Array.from(menu.querySelectorAll(selector)), index=options.indexOf(document.activeElement);
       if (event.key==="Escape") {closeList();toggle.focus();}
       if (event.key==="ArrowUp"||event.key==="ArrowDown") {
         event.preventDefault();options[(index+(event.key==="ArrowUp"?-1:1)+options.length)%options.length]?.focus();
       }
     });
   }
-  return {bind,refresh,current,listWaves,listRuns,loadWave,loadFile,mergeCatalog,rememberWave,jobStarted,ownsRun,mapKey};
+  return {bind,refresh,current,availableWorkspace,listWaves,listRuns,loadWave,loadFile,mergeCatalog,rememberWave,jobStarted,ownsRun,mapKey};
 })();

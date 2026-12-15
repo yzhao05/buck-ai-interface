@@ -102,7 +102,8 @@ window.BuckWorkspaceCommands = (() => {
     } else if (op==="choose") {
       if (!["history-list","experiment-runs","device-workspace-list","csv-library-list","result-library-list","analysis-history"].includes(target))
         throw Error(tr("此控件不支持该操作。")+" "+target);
-      const items=[...el.querySelectorAll('button:not(:disabled),[role="option"]')].filter(node=>node.innerText.trim()===value || node.innerText.split("\n")[0].trim()===value || node.title===value);
+      const selector=target==="device-workspace-list" ? '[role="option"]' : 'button:not(:disabled),[role="option"]';
+      const items=[...el.querySelectorAll(selector)].filter(node=>node.innerText.trim()===value || node.innerText.split("\n")[0].trim()===value || node.title===value);
       if (items.length!==1) throw Error(tr("请指定唯一的记录名称。"));
       items[0].click();
     } else if (op==="set") {

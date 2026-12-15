@@ -346,7 +346,15 @@ async function openConversation(id, saveCurrent = true) {
   restoreManualJob();
   pendingAttachment=record.attachment;
   for (const field of experimentFields) $(field).value=record.fields?.[field] ?? experimentDefaults[field] ?? "";
-  $("identification-plan-state").value=record.fields?.["identification-plan-state"] || "";
+  const device=$("device-workspace-value");
+  const available=BuckDevices.availableWorkspace(device.value);
+  const changedWorkspace=available!==device.value;
+  if (changedWorkspace) {
+    device.value=available;
+    pendingAttachment=null;
+    $("selected-result").value="";
+  }
+  $("identification-plan-state").value=changedWorkspace ? "" : record.fields?.["identification-plan-state"] || "";
   if (serverArchiveOnly()) identificationPlans.delete(identificationPlanKey());
   // Saved Auto conversations used the Thinking settings.
   if (!$("reasoning-mode").value) $("reasoning-mode").value=experimentDefaults["reasoning-mode"];
@@ -370,7 +378,7 @@ async function openConversation(id, saveCurrent = true) {
   state.history=record.messages.filter(m=>m.mode!=="请求未完成").map(m=>({role:m.role,content:m.content.slice(0,8000)})).slice(-10);
   try { if (!(archiveBootstrap && archivePreferredId)) localStorage.setItem(conversationPrefix+"active",id); } catch { /* persist reports storage errors */ }
   renderHistory();
-  await restoreConversationExperiment(record);
+  if (!changedWorkspace) await restoreConversationExperiment(record);
   renderExperiments();
   $("chat-messages").scrollTop=$("chat-messages").scrollHeight;
   controls();

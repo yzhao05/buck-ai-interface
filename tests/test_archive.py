@@ -21,6 +21,23 @@ def record():
             "messages":[{"id":"one","created":100,"role":"user","content":"hello"}],"attachment":None}
 
 
+def test_workspace_closure_survives_stale_catalog_until_explicit_reopen(client):
+    data = record()
+    url = "/api/archive/conversations/" + data["id"]
+
+    def save(visibility):
+        catalog = {"names": ["bench"], "visibility": visibility}
+        return client.post(url, json=dict(data, device_catalog=catalog)).json()["record"]["device_catalog"]
+
+    closed = {"bench": {"updated": 10, "closed": True}}
+    assert save(closed)["visibility"] == closed
+    assert save({})["visibility"] == closed
+    assert save({"bench": {"updated": 10, "closed": False}})["visibility"] == closed
+    opened = {"bench": {"updated": 11, "closed": False}, "": {"updated": 12, "closed": True}}
+    assert save(opened)["visibility"] == opened
+    assert save(closed)["visibility"] == opened
+
+
 def test_device_baseline_is_complete_private_and_versioned(client):
     url = "/api/archive/device-baseline"
     device = {"device": "Bench A"}
