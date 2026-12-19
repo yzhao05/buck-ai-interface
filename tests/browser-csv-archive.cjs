@@ -9,7 +9,8 @@ const chrome={executablePath:process.env.CHROME_PATH || 'C:/Program Files/Google
 const ready=p=>p.locator('#send-chat:not([disabled])').waitFor({timeout:60000});
 async function archive(p){return p.evaluate(()=>{
   const id=document.querySelector('.history-item[aria-current=true]').dataset.conversationId;
-  const scope=Object.keys(localStorage).find(k=>k.startsWith('buck-history:')&&k.endsWith(':'+id));
+  // The sync receipt ends with the same ID and may enumerate first.
+  const scope=conversationPrefix+id;
   return {scope,record:JSON.parse(localStorage.getItem(scope))};
 });}
 async function expire(p,record){
@@ -33,7 +34,20 @@ async function send(p,text){await p.locator('#chat-input').fill(text);await p.lo
   try {
     let p=await launch();
     const raw=Buffer.concat([fs.readFileSync('examples/plecs_buck_case16a.csv'),Buffer.from('\n')]);
+    // Chromium may omit multipart file bodies from Playwright's request event.
+    await p.evaluate(()=>{
+      const original=window.fetch;
+      window.fetch=function(url,options){
+        if (new URL(url,location.href).pathname==='/api/datasets' && options?.method==='POST') {
+          window.stagedImport=options.body.get('stage_only')==='true' &&
+            !options.body.has('archive_epoch') && Boolean(new Headers(options.headers).get('X-Archive-Key'));
+          window.fetch=original;
+        }
+        return original.apply(this,arguments);
+      };
+    });
     await p.locator('#csv-file').setInputFiles({name:'my-waveform.csv',mimeType:'text/csv',buffer:raw});await ready(p);
+    assert(await p.evaluate(()=>window.stagedImport),'Bind the local parse to its own sync vault');
     await send(p,'第一会话');
     const first=await archive(p),sha=crypto.createHash('sha256').update(raw).digest('hex');
     assert.equal(first.record.attachment.dataset.sha256,sha);

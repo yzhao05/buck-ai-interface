@@ -4,7 +4,6 @@ No new fitting, LLM calls, file reads or remote image fetches occur during expor
 The JSON remains the complete machine-readable experiment record.
 """
 from datetime import datetime
-import math
 from io import BytesIO
 from pathlib import Path
 from typing import Annotated, Literal
@@ -18,6 +17,8 @@ from reportlab.lib.styles import ParagraphStyle
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, PageBreak, KeepTogether
+from .parameter_comparison import compare_parameters, parameter_statuses
+from .schemas import ParameterTruth
 
 pdfmetrics.registerFont(TTFont("BuckReportSans", str(Path(__file__).parent / "assets/fonts/BuckReportSans-Regular.ttf")))
 Number = Annotated[float, Field(allow_inf_nan=False, ge=-1e30, le=1e30)]
@@ -124,13 +125,16 @@ class Assessment(Snapshot):
     training: TrainingAssessment
 
 
-class GroundTruth(Snapshot):
-    L_H: float = Field(gt=0, le=1e30, allow_inf_nan=False)
-    C_F: float = Field(gt=0, le=1e30, allow_inf_nan=False)
+class GroundTruth(ParameterTruth):
+    model_config = ConfigDict(extra="ignore")
 
 
 class ParameterComparison(Snapshot):
     ground_truth: GroundTruth
+
+
+class ParasiticDiagnostics(Snapshot):
+    estimated: dict[Literal["rL_ohm","rC_ohm"], bool] = Field(default_factory=dict, max_length=2)
 
 
 class MultistartSummary(Snapshot):
@@ -141,6 +145,8 @@ class MultistartSummary(Snapshot):
 
 
 class CircuitDiagnostics(Snapshot):
+    parasitics: ParasiticDiagnostics | None = None
+    parameter_status: dict[Annotated[str, Field(max_length=16)], Annotated[str, Field(max_length=32)]] = Field(default_factory=dict, max_length=7)
     weak_parameters: list[str] = Field(default_factory=list, max_length=7)
     unobservable_parameters: list[str] = Field(default_factory=list, max_length=7)
     pann: PannTrainingDiagnostics | None = None
@@ -169,15 +175,13 @@ class ReportResult(Snapshot):
     def parameter_errors(self):
         if not self.parameter_comparison:
             return None
-        truth = self.parameter_comparison.ground_truth
-        return {"L": abs(self.parameters.L_H/truth.L_H-1)*100,
-                "C": abs(self.parameters.C_F/truth.C_F-1)*100}
+        comparison = compare_parameters(self.parameters.model_dump(), self.parameter_comparison.ground_truth,
+                                        self.options.model_dump(), self.diagnostics.model_dump(), self.R_estimated)
+        return comparison["relative_error_pct"] if comparison else None
 
     @model_validator(mode="after")
     def finite_parameter_errors(self):
-        errors = self.parameter_errors()
-        if errors and not all(math.isfinite(v) for v in errors.values()):
-            raise ValueError("Parameter relative error exceeds the finite range.")
+        self.parameter_errors()
         return self
 
 
@@ -233,25 +237,25 @@ def build_pdf(request: ReportRequest) -> bytes:
            (t("同记录留出区间", "Same-record holdout"), f"{n(r.train_end_s, 1000)} - {n(r.validation_end_s, 1000)} ms"),
            (t("计算耗时", "Computation time"), n(r.elapsed_s) + " s")])
     table([(t("功率级模型", "Power-stage model"), t("非理想七参数", "Seven-component circuit") if r.options.mode == "FULL_STAGE" else t("寄生电阻联合辨识", "Joint series resistance estimation") if r.options.mode == "LC_RL_RC" else t("已知寄生电阻", "Known series resistances") if r.options.include_parasitics else t("理想 L/C", "Ideal L/C"))])
+    units = {"L": ("µH", 1e6), "C": ("µF", 1e6), "Cw": ("pF", 1e12), "ESL": ("nH", 1e9)}
+    labels = {"estimate": t("估计", "Estimated"), "fixed": t("固定", "Fixed"),
+              "ignored": t("忽略", "Omitted"), "unobservable": t("不可辨识", "Unobservable"),
+              "weak": t("弱可辨识", "Weakly identifiable")}
+    part_rows = []
+    for key, status in parameter_statuses(r.options.model_dump(), r.diagnostics.model_dump()).items():
+        symbol = key.split("_")[0]
+        unit, scale = units.get(symbol, ("Ω", 1))
+        value = getattr(r.parameters, key)
+        display = "—" if status in ("ignored", "unobservable") or value is None else f"{n(value, scale)} {unit}"
+        part_rows.append((symbol, f"{display} / {labels[status]}"))
     if r.options.mode == "LC_RL_RC":
-        table([(name, n(getattr(r.parameters, key)) + " Ω / " + (t("固定", "Fixed") if getattr(r.options, option) else t("忽略","Omitted") if r.options.joint_zero_is_fixed and getattr(r.options,option)==0 else t("估计", "Estimated"))) for name, key, option in [("rL", "rL_ohm", "inductor_resistance_ohm"), ("rC", "rC_ohm", "capacitor_esr_ohm")]])
+        table(part_rows)
     elif r.options.include_parasitics and r.options.mode != "FULL_STAGE":
         table([("rL (Ω)", n(r.options.inductor_resistance_ohm)), ("rC / ESR (Ω)", n(r.options.capacitor_esr_ohm))])
     section("02  参数辨识结果", "02  Identified parameters")
     if r.options.mode == "FULL_STAGE":
-        from .full_stage import PARTS
-        rows = []
-        for key, field, _, _ in PARTS:
-            setting = getattr(r.options,field)
-            status = t("估计","Estimated") if setting is None else t("忽略","Omitted") if setting==0 else t("固定","Fixed")
-            value = n(getattr(r.parameters,key))
-            if key in r.diagnostics.unobservable_parameters:
-                status, value = t("不可辨识","Unobservable"), "—"
-            elif key in r.diagnostics.weak_parameters:
-                status = t("弱可辨识","Weakly identifiable")
-            rows.append((key, ("—" if setting==0 else value)+" / "+status))
-        rows.append((t("负载 R (Ω)", "Load R (Ω)"), n(r.parameters.R_ohm)))
-        table(rows)
+        part_rows.append((t("负载 R (Ω)", "Load R (Ω)"), n(r.parameters.R_ohm)))
+        table(part_rows)
     else:
         table([(t("预测电感 L", "Predicted inductance L"), n(r.parameters.L_H, 1e6) + " µH"),
            (t("预测电容 C", "Predicted capacitance C"), n(r.parameters.C_F, 1e6) + " µF"),
@@ -260,8 +264,16 @@ def build_pdf(request: ReportRequest) -> bytes:
     if parameter_errors is not None:
         truth=r.parameter_comparison.ground_truth
         section("参数真值对照", "Parameter ground-truth comparison")
-        table([(t("真实电感 L / 相对误差", "True inductance L / relative error"), f"{n(truth.L_H,1e6)} µH / {n(parameter_errors['L'])}%"),
-               (t("真实电容 C / 相对误差", "True capacitance C / relative error"), f"{n(truth.C_F,1e6)} µF / {n(parameter_errors['C'])}%")])
+        rows = []
+        for key, reference in truth.references().items():
+            symbol = key.split("_")[0]
+            if symbol not in parameter_errors:
+                continue
+            unit, scale = units.get(symbol, ("Ω",1))
+            pct = parameter_errors[symbol]
+            error = n(pct) + "%" if pct is not None else t("真值为零，相对误差无定义", "Undefined for zero reference")
+            rows.append((symbol + t(" 真值 / 相对误差", " reference / relative error"), f"{n(reference,scale)} {unit} / {error}"))
+        table(rows)
         story.append(p(t("相对误差 = |预测值 - 真实值| / 真实值 × 100%。真值由用户提供，未独立核验，未参与训练。", "Relative error = |predicted - true| / true × 100%. Ground truth is user-provided, not independently verified, and not used in training."), small))
     section("03  留出验证表现", "03  Holdout validation")
     table([(t("电流 RMSE / 归一化 RMSE", "Current RMSE / NRMSE"), f"{n(r.metrics.current_rmse_A, 1000)} mA / {n(r.metrics.current_nrmse_pct)}%"),

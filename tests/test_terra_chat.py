@@ -237,8 +237,10 @@ def test_terra_chat_uses_deployment_https_proxy(monkeypatch, caplog):
         budget = Budget(False, "gpt-6.1-terra")
         try:
             with harness_runtime.Gateway([], None, budget, lambda *_: None) as gateway, httpx.Client(trust_env=False) as local:
+                # The gateway builds its TLS contexts before it can reach the
+                # loopback proxy. Loading the CA bundle can exceed 5 s on Windows.
                 response = local.post(gateway.url + "/v1/messages", headers={"Authorization": "Bearer " + gateway.secret},
-                                      json={"messages": [{"role": "user", "content": "Hello"}]})
+                                      json={"messages": [{"role": "user", "content": "Hello"}]}, timeout=45)
                 assert response.status_code == 502
                 assert isinstance(gateway.error, httpx.ProxyError)
                 failure = provider_failure(gateway.error, agent_budget=budget.metadata())

@@ -51,10 +51,39 @@ async function ensureDatasetAvailable() {
     if (scope!==BuckDevices.current().scope || previous!==state.dataset || epoch!==(activeConversation.file_epoch || 0))
       throw new Error("会话、数据或设置已变化，本次操作未应用。请按当前界面重新发送指令。");
   };
-  try { await api(`/api/datasets/${previous.dataset_id}`); checkContext(); return; }
+  const borrowed=state.deviceWaveSource;
+  const source=borrowed ? {...borrowed,fromInventory:serverArchiveOnly()}
+    : {conversationId:activeConversation.id,epoch,sha256:previous.sha256,filename:previous.filename};
+  const deleted=()=>Object.assign(new Error("此 CSV 所属会话已删除或数据已清除，请重新选择。"),{status:410});
+  if (savedValue(conversationPrefix+"deleted:"+source.conversationId) ||
+      (readConversation(source.conversationId)?.file_epoch || 0)>source.epoch) throw deleted();
+  let cached;
+  try { cached=await api(`/api/datasets/${previous.dataset_id}`); checkContext(); }
   catch (error) { checkContext(); if (error.status !== 404) throw error; }
+  if (cached) {
+    if (borrowed && canImportArchiveDataset()) {
+      const generation=await archiveRequest(`/conversations/${source.conversationId}/file-generation`);
+      checkContext();
+      if (generation.deleted || generation.epoch>source.epoch) throw deleted();
+      if (generation.epoch!==source.epoch) throw new Error("暂时无法从浏览器或后端恢复 CSV。请检查连接并重试同步；若两端均无有效副本，请重新上传原文件。");
+    }
+    return;
+  }
   let blob = state.csvFile;
-  if (!blob && state.deviceWaveSource) blob=await historicalCsvFile({...state.deviceWaveSource,prefix:conversationPrefix,scope});
+  const signal=batch.controller.signal;
+  if (canImportArchiveDataset()) {
+    ui($("job-status"), "正在从历史会话恢复 CSV…");
+    const restored=await resolveHistoricalCsv({...source,prefix:conversationPrefix,scope},signal,{});
+    checkContext();
+    if (restored.dataset) {
+      if (restored.dataset.sha256!==previous.sha256) throw new Error("恢复后的 CSV 与原文件不一致，请重新上传。");
+      state.dataset=restored.dataset; state.csvFile=null;
+      invalidateResult(); persistConversation();
+      return;
+    }
+    blob=restored.file;
+  }
+  if (!blob && state.deviceWaveSource) blob=await historicalCsvFile({...source,prefix:conversationPrefix,scope},signal);
   if (!blob) {
     try { blob = (await window.BuckAttachments.load(csvScope(), previous.sha256, activeConversation.file_epoch || 0))?.blob; }
     catch { /* Report a recoverable attachment error below. */ }
@@ -65,8 +94,8 @@ async function ensureDatasetAvailable() {
   checkContext();
   if (!blob) throw new Error("暂时无法从浏览器或后端恢复 CSV。请检查连接并重试同步；若两端均无有效副本，请重新上传原文件。");
   ui($("job-status"), "正在从历史会话恢复 CSV…");
-  const form = new FormData(); form.append("file", blob, previous.filename);
-  const uploaded = await api("/api/datasets", {method:"POST", body:form});
+  const uploaded=await uploadCsvDataset(new File([blob],restoredCsvName(previous.filename),{type:"text/csv"}),signal,
+    {stageOnly:Boolean(borrowed && canCommitCsv()),backupSource:borrowed});
   checkContext();
   if (uploaded.sha256 !== previous.sha256) throw new Error("恢复后的 CSV 与原文件不一致，请重新上传。");
   state.dataset = uploaded; state.csvFile = blob;
@@ -254,7 +283,7 @@ async function restoreAttachment(attachment) {
     state.dataset=attachment.dataset;
     state.deviceWaveSource=attachment.deviceSource || null;
     await ensureDatasetAvailable();
-    await archiveCurrentCsv(null,batch.controller.signal);
+    if (!canImportArchiveDataset()) await archiveCurrentCsv(null,batch.controller.signal);
     batch.controller.signal.throwIfAborted();
     fillMappings(state.dataset);
     const mapping=attachment.mappingDraft || attachment.mapping;
@@ -262,7 +291,7 @@ async function restoreAttachment(attachment) {
       for (const [key,id] of Object.entries({time:"map-time",current:"map-current",voltage:"map-voltage",pwm:"map-pwm",time_unit:"time-unit",current_unit:"current-unit",voltage_unit:"voltage-unit"})) $(id).value=mapping[key] || "";
     }
     // Only previously confirmed mappings may be applied automatically.
-    if (attachment.mapping) await applyMapping();
+    if (attachment.mapping) await applyMapping(true,batch.controller.signal);
     else {
       $("mapping-details").open=true;
       ui($("job-status"),"映射已更改，请点击应用并检查数据");
@@ -290,7 +319,8 @@ async function restoreAttachment(attachment) {
   } catch (error) {
     if(batch!==taskBatch)return;
     resetExperiment();
-    pendingAttachment=attachment;
+    // Retry transient failures. A confirmed source clear is permanent.
+    pendingAttachment=attachment.deviceSource && error.status===410 ? null : attachment;
     ui($("chat-context"),"历史 CSV 需重新关联");
     notice(error.status === 404 ? "历史对话已恢复；CSV 尚未恢复，请重试同步或重新上传原文件。" : error.message);
   } finally { if(batch===taskBatch){state.busy=false; persistConversation(); controls();} }
@@ -389,7 +419,11 @@ async function newConversation() {
     notice("当前会话尚未完整保存，已保留在本页；请先重试保存或同步。");return;
   }
   const id=crypto.randomUUID();
-  conversationCache.set(id,{id,updated:Date.now(),messages:[],draft:"",attachment:null});
+  // Keep the current device's CSV library visible without carrying over a
+  // dataset, settings or chat history. Vault initialization starts unscoped.
+  const device=activeConversation ? BuckDevices.availableWorkspace(BuckDevices.current().id) : "";
+  conversationCache.set(id,{id,updated:Date.now(),messages:[],draft:"",attachment:null,
+    fields:{"device-workspace-value":device},device_catalog:BuckDevices.mergeCatalog(0,{names:device?[device]:[]})});
   await openConversation(id,false);
   persistConversation(); renderHistory();
 }
@@ -404,7 +438,10 @@ async function analyzeInNewConversation() {
   let copied;
   try {
     if(state.savedRun)copied={session_id:crypto.randomUUID(),job_id:crypto.randomUUID(),dataset:null};
-    else try{copied=await api(`/api/jobs/${state.resultId}/analysis-copy`,{method:"POST"});}
+    else try{
+      const archiveOptions=canArchiveUpload() ? {archiveCode:archiveKey,body:{device:BuckDevices.current().id}} : {};
+      copied=await api(`/api/jobs/${state.resultId}/analysis-copy`,{method:"POST",...archiveOptions});
+    }
     catch(error){
       if(error.status!==404)throw error;
       copied={session_id:crypto.randomUUID(),job_id:crypto.randomUUID(),dataset:null};

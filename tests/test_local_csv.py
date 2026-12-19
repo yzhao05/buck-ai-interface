@@ -1,6 +1,7 @@
 """Local folder search, verified file reads, and structured UI actions."""
 import uuid
 import hashlib
+import re
 import asyncio
 import tracemalloc
 import pytest
@@ -145,7 +146,10 @@ def test_local_entry_points_version_csv_scripts():
     client=TestClient(main.app)
     for url in ('/', '/index.html'):
         html=client.get(url).text
-        for name in ('app.js','configuration-fields.js','agent-harness.js'):
-            content=client.get('/'+name).content
-            version=hashlib.sha256(content).hexdigest()[:12]
+        assets=set(re.findall(r'(?:src|href)="\./([^"?]+\.(?:css|js))',html))
+        assert {'app.js','configuration-fields.js','agent-harness.js','csv-library.js','history.js','sync.js'} <= assets
+        for name in assets:
+            response=client.get('/'+name)
+            assert response.status_code==200, name
+            version=hashlib.sha256(response.content).hexdigest()[:12]
             assert f'./{name}?v={version}"' in html

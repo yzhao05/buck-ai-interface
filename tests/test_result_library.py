@@ -26,6 +26,43 @@ def runs():
     return records
 
 
+def test_nonideal_partial_reference_in_catalog_summary_and_read():
+    run = runs()[0]
+    run["result"]["diagnostics"] = None  # Legacy snapshots can lack branch diagnostics.
+    run['result']['options'].update(mode='FULL_STAGE', method='circuit_fit', inductance_h=68e-6)
+    run['result'].update(method='circuit_fit', R_estimated=False)
+    run['result']['parameters'].update(Cw_F=47e-12, rL_ohm=.22, rC_ohm=.12, Ron_ohm=.05, ESL_H=22e-9)
+    # Fixed L may be present in old archives. Zero is a valid parasitic truth.
+    run['ground_truth'] = {'result_id':run['id'], 'L_H':68e-6, 'rC_ohm':0, 'Cw_F':50e-12}
+    library = ResultLibrary([ResultLibraryEntry.model_validate(run)],run['id'])
+    summary = library.summaries()[0]['parameter_comparison']
+    detail = library.read({'result_ids':[run['id']]})['experiments'][0]['result']['parameter_comparison']
+    assert summary == detail
+    assert summary['ground_truth'] == {'rC_ohm':0, 'Cw_F':50e-12}
+    assert summary['relative_error_pct'] == {'rC':None, 'Cw':pytest.approx(6.)}
+
+    run['result']['options']['capacitance_f'] = 500e-6
+    run['ground_truth'] = {'result_id':run['id'], 'L_H':68e-6, 'C_F':500e-6}
+    run['result']['parameter_comparison'] = summary
+    fixed = ResultLibrary([ResultLibraryEntry.model_validate(run)],run['id'])
+    assert fixed.summaries()[0]['parameter_comparison'] is None
+    assert fixed.read({'result_ids':[run['id']]})['experiments'][0]['result']['parameter_comparison'] is None
+
+
+@pytest.mark.parametrize(('options','estimated','refs','errors'), [
+    ({'mode':'LC_RL_RC', 'joint_zero_is_fixed':True, 'inductor_resistance_ohm':0},False,
+     {'rL_ohm':.1,'rC_ohm':.2}, {'rC':pytest.approx(50.)}),
+    ({'mode':'LC_RL_RC', 'joint_zero_is_fixed':False, 'inductor_resistance_ohm':0},False,
+     {'rL_ohm':.1}, {'rL':pytest.approx(100.)}),
+    ({'mode':'LCR', 'include_parasitics':True},True, {'R_ohm':8.}, {'R':25.}),
+])
+def test_simplified_nonideal_ground_truth_matches_estimated_parameters(options,estimated,refs,errors):
+    from backend.parameter_comparison import compare_parameters
+    from backend.schemas import ParameterTruth
+    params = {'L_H':1e-4,'C_F':1e-4,'R_ohm':6.,'rL_ohm':.2,'rC_ohm':.1}
+    assert compare_parameters(params,ParameterTruth(**refs),options,{},estimated)['relative_error_pct'] == errors
+
+
 def test_catalog_and_exact_reads_keep_same_name_runs_separate():
     data=runs();before=copy.deepcopy(data)
     library=ResultLibrary([ResultLibraryEntry.model_validate(r) for r in data],'run-1')
@@ -68,6 +105,22 @@ def test_legacy_missing_metrics_are_unknown_not_a_failed_read():
     result=ResultLibrary([ResultLibraryEntry.model_validate(record)]).read({'result_ids':['run-1']})['experiments'][0]['result']
     assert 'metrics' not in result
     assert result['parameter_comparison']['relative_error_pct']['L']==0
+
+
+@pytest.mark.parametrize("extra", [{}, {"metrics": {"current_nrmse_pct": None}, "diagnostics": {"pann": None}}])
+def test_saved_truth_compares_without_waveform_metrics_and_clears_legacy_fields(extra):
+    from backend.parameter_comparison import with_ground_truth
+    from backend.schemas import ParameterTruth
+    saved = {"method": "pann", "parameters": {"L_H": 60e-6, "C_F": 500e-6}, **extra}
+    before = copy.deepcopy(saved)
+    compared = with_ground_truth(saved, ParameterTruth(L_H=60e-6, C_F=500e-6))
+    assert compared["parameter_comparison"]["relative_error_pct"] == {"L": 0, "C": 0}
+    assert compared["assessment"]["training"]["status"] == "insufficient_history"
+    assert saved == before
+    compared.pop("parameter_comparison")
+    cleared = with_ground_truth(compared, None)
+    assert cleared["parameter_error"] is None
+    assert cleared["assessment"]["parameter_accuracy"]["status"] == "unverified"
 
 
 def test_agent_can_locate_then_read_two_runs_without_cached_jobs(monkeypatch):

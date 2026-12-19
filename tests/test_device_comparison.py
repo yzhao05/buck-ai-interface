@@ -42,6 +42,22 @@ def test_comparison_pdf_shows_single_gate_trace(side):
     assert "Measured gate PWM" in text and f"{side} only" in text
 
 
+@pytest.mark.parametrize("language, expected", [
+    ("zh", ["尚未判定", "存在多个可能原因", "MOSFET 驱动信号丢失", "MOSFET Vgs 过低"]),
+    ("en", ["Unassessed", "Multiple Possible Causes", "Loss of MOSFET Gate Drive", "Low MOSFET Vgs"]),
+])
+def test_gate_candidates_remain_unresolved_in_export(language, expected):
+    pair=snapshot()
+    pair["assessment"].update(manual=None, manual_label=None, candidate_labels=expected[2:],
+        diagnosis=dict(status="abnormal", reason="change", interpretation="ambiguous",
+                       candidates=["gate_drive_loss", "gate_source_damage"]))
+    report=ComparisonReport(language=language, exported_at="2026-12-03T00:00:00Z", comparison=pair)
+    pages=PdfReader(BytesIO(build_comparison_pdf(report))).pages
+    text=" ".join(p.extract_text() for p in pages)
+    for label in expected:
+        assert label in text
+
+
 def test_clustered_gate_edges_survive_chart_decimation():
     times = np.arange(6000, dtype=float) * 2e-9
     gate = np.zeros(len(times))

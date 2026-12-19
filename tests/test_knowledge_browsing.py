@@ -27,8 +27,8 @@ def test_catalogue_pages_cover_every_document_once_without_full_text():
         ids.extend(d['id'] for d in page['entries'])
         offset = page['next_offset']
     assert ids == [d['id'] for d in DOCUMENTS]
-    categories = [list_knowledge(category=category, limit=100) for category in ('method', 'formula', 'ui')]
-    assert [p['total'] for p in categories] == [9, 27, len(UI_DOCUMENTS)]
+    categories = [list_knowledge(category=category, limit=100) for category in ('method', 'formula', 'ui','fault')]
+    assert [p['total'] for p in categories] == [9, 27, len(UI_DOCUMENTS),16]
     assert {d['id'] for d in categories[2]['entries']} == {d['id'] for d in UI_DOCUMENTS}
     manual_ids = {d['id'] for d in DOCUMENTS if d.get('kind') == 'manual'}
     assert list_knowledge(category='manual')['total'] == len(manual_ids)
@@ -43,6 +43,76 @@ def test_direct_read_is_complete_ordered_and_reports_missing_ids():
     assert result['documents'][1] == next(d for d in DOCUMENTS if d['id'] == 'buck-map')
     result['documents'][1]['references'].clear()
     assert read_knowledge(['buck-map'])['documents'][0]['references']
+
+
+@pytest.mark.parametrize("component, ids", [
+    ("capacitor", ["F01","F02","F03","F04","C01","C02"]),
+    ("inductor", ["F05","F06","F07"]),
+    ("mosfet", ["F08","F09","F13"]),
+    ("diode", ["F10","F11"]),
+    ("gate_driver", ["F12"]),
+    ("load", ["T01"]),
+])
+def test_fault_index_filters_before_pagination(component, ids):
+    page = list_knowledge("fault", component=component, limit=1)
+    assert page["total"] == len(ids)
+    found = page["entries"] + list_knowledge(component=component, offset=1)["entries"]
+    assert [row["fault_id"] for row in found] == ids
+    assert all(row["component"] == component and row["component_name_en"] for row in found)
+    assert all("content" not in row for row in found)
+    found[0]["aliases"].clear()
+    assert read_knowledge([found[0]["id"]])["documents"][0]["aliases"]
+
+
+def test_separate_operating_controls_and_old_names():
+    assert list_knowledge(case_type="fault")["total"] == 13
+    assert list_knowledge(case_type="operating_change")["entries"][0]["fault_id"] == "T01"
+    controls = list_knowledge(component="电容", case_type="parameter_step")
+    assert [e["fault_id"] for e in controls["entries"]] == ["C01", "C02"]
+    assert {e["fault_id"] for e in retrieve("电容故障", 8)} == {"F01","F02","F03","F04"}
+    assert retrieve("匝间短路", component="inductor")[0]["fault_id"] == "F06"
+    assert retrieve("栅源钳位", component="MOSFET")[0]["fault_id"] == "F13"
+    assert retrieve("F13", component="gate_driver") == []
+    assert retrieve("MOSFET 驱动信号丢失", component="mosfet") == []
+    assert retrieve("MOSFET faults", component="inductor") == []
+    assert retrieve("电容故障", case_type="parameter_step") == []
+    assert [d["fault_id"] for d in retrieve("电容有哪些故障", component="capacitor")] == ["F01","F02","F03","F04"]
+    assert [d["fault_id"] for d in retrieve("MOSFET 故障有哪些", case_type="fault")] == ["F08","F09","F13"]
+    assert [d["fault_id"] for d in retrieve("电容故障有哪些", component="capacitor")] == ["F01","F02","F03","F04"]
+    assert retrieve("F6",component="inductor")[0]["fault_id"] == "F06"
+    assert not list_knowledge(component="load", case_type="fault")["entries"]
+
+
+@pytest.mark.parametrize("kwargs", [
+    dict(category="manual", component="inductor"),
+    dict(component="unknown"), dict(component=["diode"]),
+    dict(case_type="all"), dict(case_type=True),
+    dict(manual_id="04", component="capacitor"),
+])
+def test_fault_filters_never_fall_back_to_other_categories(kwargs):
+    with pytest.raises(ValueError):
+        list_knowledge(**kwargs)
+
+
+def test_harness_search_separates_the_same_query_by_component(monkeypatch):
+    requests = fake_provider(monkeypatch, [
+        call('list_knowledge',category="fault", component="mosfet",case_type="fault"),
+        call('search_knowledge',query="短路",component="capacitor",case_type="fault",top_k=1),
+        call('search_knowledge',query="短路",component="diode",case_type="fault",top_k=1),
+        call('search_knowledge',query="短路",component="diode",case_type="fault",top_k=1),
+        {'role':'assistant','content':'电容短路与续流二极管短路。[kb:fault-f02][kb:fault-f11]'}])
+    result = run()
+    catalogue, cap, diode, repeat = [json.loads(req['messages'][-1]['content']) for req in requests[1:]]
+    assert {r['fault_id'] for r in catalogue['entries']} == {'F08','F09','F13'}
+    assert cap['documents'][0]['fault_id'] == 'F02'
+    assert diode['documents'][0]['fault_id'] == 'F11' and not diode.get('cached')
+    assert repeat['cached'] and repeat['component']=='diode'
+    assert [t['component'] for t in result['tool_calls']] == ['mosfet','capacitor','diode','diode']
+    assert {d['id'] for d in result['sources']} == {'fault-f02','fault-f11'}
+    for name in ('list_knowledge','search_knowledge'):
+        tool = next(t['function'] for t in requests[0]['tools'] if t['function']['name']==name)
+        props = tool['parameters']['properties']
+        assert 'gate_driver' in props['component']['enum'] and 'operating_change' in props['case_type']['enum']
 
 
 def test_manual_catalogue_and_curve_lookup_through_agent(monkeypatch):

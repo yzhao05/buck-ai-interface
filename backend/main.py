@@ -12,7 +12,7 @@ import time
 import uuid
 import zlib
 from functools import partial
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from collections import OrderedDict, defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -52,9 +52,10 @@ from pydantic import BaseModel, Field
 from .data import MAX_BYTES, analyze, read_csv, suggest_mapping
 from .task_worker import Worker, Stopped
 from .fault_diagnosis import FaultDiagnosisRequest
+from .knowledge_base.faults import fault_catalogue
 from .pann_adapter import available as pann_available
 from .parameter_comparison import with_ground_truth
-from .schemas import AnalysisRequest, ChatRequest, FitRequest, Mapping
+from .schemas import AnalysisRequest, ChatRequest, FitRequest, Mapping, StrictModel
 from .report import ReportRequest
 from .comparison_report import ComparisonReport
 
@@ -76,6 +77,8 @@ app.include_router(openai_relay.router)
 origins = [s.strip().rstrip("/") for s in os.getenv("CORS_ORIGINS", "http://localhost:8000,http://127.0.0.1:8000,http://localhost:5500,http://127.0.0.1:5500").split(",") if s.strip()]
 lock = threading.RLock()
 datasets = OrderedDict()
+MAX_DATASETS = 12
+MAX_DATASET_BYTES = 96 * 1024 * 1024
 jobs = OrderedDict()
 rate = defaultdict(deque)
 pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="buck-fit")
@@ -141,7 +144,8 @@ def throttle(owner, action, maximum):
         while events and now - events[0] > 60:
             events.popleft()
         if len(events) >= maximum:
-            raise HTTPException(429, "请求较频繁，请稍后再试。")
+            retry = max(1, int(events[0] + 60 - now) + 1)
+            raise HTTPException(429, "请求较频繁，请稍后再试。", headers={"Retry-After": str(retry)})
         events.append(now)
 
 
@@ -170,10 +174,10 @@ async def compute(operation, *args, **kwargs):
         raise
 
 
-async def import_dataset(raw, name, owner, **options):
+async def run_dataset_write(operation, *args, **options):
     stopped = threading.Event()
     try:
-        return await asyncio.to_thread(add_dataset, raw, name, owner, stopped=stopped, **options)
+        return await asyncio.to_thread(operation, *args, stopped=stopped, **options)
     finally:
         stopped.set()
 
@@ -186,19 +190,56 @@ def get_dataset(identifier, owner):
         return item["data"]
 
 
-def add_dataset(raw, name, owner, *, reference=False, reference_purpose="diagnostic", keep_dataset_id=None, stopped=None):
-    # Parsing expands CSV bytes into arrays/objects; serialize this peak across
-    # uploads and demo requests, including synchronous worker threads.
+class ArchiveTarget(StrictModel):
+    device: archive.DeviceName = ""
+    epoch: int = Field(default=0, ge=0, le=9007199254740991)
+
+
+def archive_destination(key, target):
+    if target is None:
+        return None
+    if not key:
+        raise HTTPException(400, "Missing sync recovery code")
+    return archive.owner(key), target
+
+
+class ArchivedCsv(StrictModel):
+    conversation_id: uuid.UUID
+    epoch: int = Field(ge=0, le=9007199254740991)
+    sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    filename: str = Field(min_length=1, max_length=500)
+    copy_epoch: int | None = Field(default=None, ge=0, le=9007199254740991)
+    device: archive.DeviceName = ""
+
+
+@contextmanager
+def csv_processing_slot():
+    # Limit peak memory across parsing, decompression and BLOB writes.
     if not dataset_parse_slot.acquire(blocking=False):
         raise HTTPException(503, "已有 CSV 正在解析，请稍后重试。")
     try:
-        return _add_dataset(raw, name, owner, reference=reference, reference_purpose=reference_purpose,
-                            keep_dataset_id=keep_dataset_id, stopped=stopped)
+        yield
     finally:
         dataset_parse_slot.release()
 
 
-def _add_dataset(raw, name, owner, *, reference=False, reference_purpose="diagnostic", keep_dataset_id=None, stopped=None):
+def add_dataset(raw, name, owner, *, reference=False, reference_purpose="diagnostic", keep_dataset_id=None,
+                stopped=None, archived=None, destination=None, copy_source=None):
+    with csv_processing_slot():
+        account, target = destination or (None, None)
+        if archived:
+            account, source = archived
+            raw = archive.store.file(account, str(source.conversation_id), source.sha256, source.epoch)
+            copy_source = archive.CsvSource(str(source.conversation_id), source.epoch)
+            if source.copy_epoch is not None:
+                target = ArchiveTarget(epoch=source.copy_epoch, device=source.device)
+        return _add_dataset(raw, name, owner, reference=reference, reference_purpose=reference_purpose,
+                            keep_dataset_id=keep_dataset_id, stopped=stopped, archive_account=account,
+                            target=target, copy_source=copy_source)
+
+
+def _add_dataset(raw, name, owner, *, reference=False, reference_purpose="diagnostic", keep_dataset_id=None,
+                 stopped=None, archive_account=None, target=None, copy_source=None):
     try:
         data = read_csv(raw, name)
     except UnicodeDecodeError as exc:
@@ -209,7 +250,29 @@ def _add_dataset(raw, name, owner, *, reference=False, reference_purpose="diagno
     # waveform representation alongside the parsed frame throughout a chat.
     packed_csv = zlib.compress(raw, level=1)
     identifier = uuid.uuid4().hex
+    size = int(data.frame.memory_usage(deep=True).sum()) + len(raw)
+    result = {"dataset_id": identifier, "filename": data.name, "columns": list(data.frame.columns),
+              "rows": len(data.frame), "sha256": data.sha256, "suggested_mapping": suggest_mapping(data)}
+    # Local browsers sync after parsing. Under cache pressure check whether
+    # their initially temporary uploads now have durable copies. Never hold
+    # the dataset lock during a SQLite lookup, and recheck live pins below.
     with lock:
+        pressure = len(datasets) >= MAX_DATASETS or sum(v["size"] for v in datasets.values()) + size > MAX_DATASET_BYTES
+        candidates = {k: (v["archive_account"], v["owner"], v["data"].sha256)
+                      for k, v in datasets.items() if v.get("archive_account") and not v.get("archive_source")
+                      and not v.get("reference")} if pressure else {}
+    synced = archive.store.confirmed_uploads(candidates)
+    # Stage potentially slow disk writes outside the cache lock. Check live
+    # pins under the lock, then commit before evicting any previous entry.
+    if target:
+        pending = archive.store.stage_file(
+            archive_account, str(uuid.UUID(owner)), target.epoch, data.sha256, data.name, raw,
+            initialize=True, device=target.device, copy_source=copy_source)
+    elif copy_source:
+        pending = archive.store.checked_source(archive_account, copy_source, data.sha256)
+    else:
+        pending = nullcontext()
+    with pending as staged, lock:
         if stopped is not None and stopped.is_set():
             raise HTTPException(409, "当前任务已停止。")
         pinned = {j['dataset_id'] for j in jobs.values() if j.get('status') in {'queued','running'}}
@@ -223,15 +286,42 @@ def _add_dataset(raw, name, owner, *, reference=False, reference_purpose="diagno
             previous = next((key for key in owned if key not in pinned), None)
             if previous is None:
                 raise HTTPException(409, "当前会话的数据正在辨识，请等待任务结束后再上传。")
-        size = int(data.frame.memory_usage(deep=True).sum()) + len(raw)
-        if sum(v["size"] for k,v in datasets.items() if k != previous) + size > 96 * 1024 * 1024 or len(datasets)-bool(previous) >= 12:
+        evict = {previous} if previous else set()
+        used = sum(v["size"] for k,v in datasets.items() if k not in evict) + size
+        # Prefer recycling this vault's own entries. A new vault still needs
+        # to be able to start when other users fill every slot. In that case
+        # only drop temporary parses backed by those chats' own archives.
+        def full():
+            return used > MAX_DATASET_BYTES or len(datasets) - len(evict) >= MAX_DATASETS
+        def same_vault(item):
+            # Old clients send no archive key. Two such uploads are unrelated.
+            return archive_account is not None and item.get("archive_account") == archive_account
+
+        if full():
+            for key, item in sorted(datasets.items(), key=lambda pair: not same_vault(pair[1])):
+                if (key in evict or key in pinned or item.get("reference") or (reference and item["owner"] == owner)):
+                    continue
+                if not same_vault(item) and key not in synced:
+                    source = item.get("archive_source")
+                    if not source or source.browser_backup or source.conversation_id != item["owner"]:
+                        continue
+                evict.add(key)
+                used -= item["size"]
+                if not full():
+                    break
+        if full():
             raise HTTPException(503, "服务器数据容量已满，请删除不用的数据或稍后重试。")
-        if previous:
-            del datasets[previous]
+        if target:
+            db, wave = staged
+            db.commit()
+            result["archived_wave"] = wave
+            copy_source = archive.CsvSource(str(uuid.UUID(owner)), target.epoch)
+        for key in evict:
+            del datasets[key]
         datasets[identifier] = {"owner": owner, "data": data, "csv_zlib": packed_csv, "created": time.time(),
-                                "size": size, "reference": reference, "reference_purpose": reference_purpose}
-    return {"dataset_id": identifier, "filename": data.name, "columns": list(data.frame.columns),
-            "rows": len(data.frame), "sha256": data.sha256, "suggested_mapping": suggest_mapping(data)}
+                                "size": size, "reference": reference, "reference_purpose": reference_purpose,
+                                "archive_account": archive_account, "archive_source": copy_source}
+    return result
 
 
 def compact(data):
@@ -245,6 +335,7 @@ def health():
     if connector in ("online", "offline") or (connector == "direct" and os.getenv("OPENAI_API_KEY", "").strip()):
         available.append("gpt-6.1-terra")
     return {"status": "ok", "version": "0.1.0", "chat_mode": available[0] if available else "unavailable",
+            "archive_dataset_import": True, "archive_csv_upload": True, "archive_dataset_commit": True,
             "chat_models": available, "openai_connector": connector, "csv_upload_gzip": True,
             "model": "gpt-6.1-terra" if available == ["gpt-6.1-terra"] else os.getenv("DEEPSEEK_MODEL", "deepseek-flash"), "requires_token": bool(TOKEN), "app_auth_header": APP_TOKEN_HEADER,
             "pann_available": pann_available(),
@@ -254,6 +345,11 @@ def health():
 
 @app.post("/api/datasets")
 async def upload(file: UploadFile = File(...), owner: str = Depends(foreground), reference: bool = False,
+                 archive_epoch: int | None = Form(None, ge=0, le=9007199254740991),
+                 stage_only: bool = Form(False),
+                 backup_conversation_id: uuid.UUID | None = Form(None),
+                 backup_epoch: int | None = Form(None, ge=0, le=9007199254740991),
+                 archive_device: str = Form("", max_length=100), x_archive_key: str | None = Header(None),
                  keep_dataset_id: str | None = None, reference_purpose: Literal["diagnostic", "fault"] = "diagnostic"):
     throttle(owner, "upload", 8)
     try:
@@ -261,11 +357,75 @@ async def upload(file: UploadFile = File(...), owner: str = Depends(foreground),
             raise HTTPException(422, "故障参考波形需要 reference=true。")
         if not (file.filename or "").lower().endswith(".csv"):
             raise HTTPException(422, "请上传 .csv 文件。")
+        target = None
+        if archive_epoch is not None:
+            if reference:
+                raise HTTPException(422, "Reference uploads are temporary")
+            target = ArchiveTarget(epoch=archive_epoch, device=archive_device)
+        destination = archive_destination(x_archive_key, target)
+        if stage_only:
+            if reference or target or not x_archive_key:
+                raise HTTPException(422, "Invalid staged CSV upload")
+            destination = (archive.owner(x_archive_key), None)
+        source = None
+        if backup_conversation_id is not None or backup_epoch is not None:
+            if not destination or backup_conversation_id is None or backup_epoch is None:
+                raise HTTPException(422, "Invalid CSV backup source")
+            source = archive.CsvSource(str(backup_conversation_id), backup_epoch, browser_backup=True)
         raw = await read_csv_upload(file)
-        return await import_dataset(raw, Path(file.filename).name, owner, reference=reference,
-                                    reference_purpose=reference_purpose, keep_dataset_id=keep_dataset_id)
+        return await run_dataset_write(add_dataset, raw, Path(file.filename).name, owner, reference=reference,
+                                       reference_purpose=reference_purpose, keep_dataset_id=keep_dataset_id,
+                                       destination=destination, copy_source=source)
     finally:
         await file.close()
+
+
+@app.post("/api/datasets/from-archive")
+async def restore_dataset(body: ArchivedCsv, owner: str = Depends(foreground), account=Depends(archive.owner),
+                          keep_dataset_id: str | None = None, reference: bool = False):
+    throttle(owner, "upload", 8)
+    name = Path(body.filename).name
+    # Earlier imports truncated the whole filename, including its suffix.
+    if len(name) == 150 and not name.lower().endswith(".csv"):
+        name = name[:146] + ".csv"
+    if not name.lower().endswith(".csv"):
+        raise HTTPException(422, "请上传 .csv 文件。")
+    if reference and body.copy_epoch is not None:
+        raise HTTPException(422, "Reference imports cannot create archive copies")
+    if body.copy_epoch is not None and body.conversation_id == uuid.UUID(owner):
+        raise HTTPException(422, "Cannot copy an archive into itself")
+    return await run_dataset_write(add_dataset, None, name, owner, archived=(account, body),
+                                   keep_dataset_id=keep_dataset_id, reference=reference)
+
+
+@app.post("/api/datasets/{identifier}/archive")
+async def retain_dataset(identifier: str, target: ArchiveTarget, owner: str = Depends(foreground), account=Depends(archive.owner)):
+    """Retain an already validated Agent selection or a remapped borrowed waveform."""
+    throttle(owner, "retain-dataset", 12)
+    return await run_dataset_write(_retain_dataset, identifier, target, owner, account)
+
+
+@csv_processing_slot()
+def _retain_dataset(identifier, target, owner, account, *, stopped):
+    with lock:
+        stored = datasets.get(identifier)
+        if (not stored or stored["owner"] != owner or stored["reference"]
+                or stored.get("archive_account") != account):
+            raise HTTPException(404, "Dataset not found")
+        source = stored.get("archive_source")
+    data = stored["data"]
+    raw = zlib.decompress(stored["csv_zlib"])
+    identifier_owner = str(uuid.UUID(owner))
+    pending = archive.store.stage_file(account, identifier_owner, target.epoch, data.sha256, data.name,
+                                       raw, initialize=True, device=target.device, copy_source=source)
+    with pending as (db, wave), lock:
+        if stopped.is_set():
+            raise HTTPException(409, "当前任务已停止。")
+        if datasets.get(identifier) is not stored or stored.get("archive_source") != source:
+            raise HTTPException(409, "Dataset changed; synchronize again")
+        db.commit()
+        stored["archive_source"] = archive.CsvSource(identifier_owner, target.epoch)
+    return wave
 
 
 @app.post("/api/manuals/import", status_code=202)
@@ -334,10 +494,12 @@ async def export_pdf(body: ReportRequest, owner: str = Depends(foreground)):
 
 
 @app.post("/api/demo")
-async def demo(owner: str = Depends(foreground)):
+async def demo(owner: str = Depends(foreground), target: ArchiveTarget | None = None,
+               x_archive_key: str | None = Header(None)):
     throttle(owner, "upload", 8)
     raw = await asyncio.to_thread((ROOT / "examples" / "plecs_buck_case16a.csv").read_bytes)
-    return await import_dataset(raw, "PLECS · Case16A.csv", owner)
+    return await run_dataset_write(add_dataset, raw, "PLECS · Case16A.csv", owner,
+                                   destination=archive_destination(x_archive_key, target))
 
 
 @app.post("/api/reports/comparison/pdf")
@@ -360,12 +522,8 @@ async def comparison_parse():
     # One page can request A and B concurrently. Queue these previews while
     # sharing the existing CSV parser's peak-memory guard with other uploads.
     async with comparison_parse_queue:
-        if not dataset_parse_slot.acquire(blocking=False):
-            raise HTTPException(503, "已有 CSV 正在解析，请稍后重试。")
-        try:
+        with csv_processing_slot():
             yield
-        finally:
-            dataset_parse_slot.release()
 
 
 @app.post("/api/comparisons/waveform")
@@ -441,6 +599,11 @@ def download_csv(identifier: str, owner: str = Depends(session)):
         get_dataset(identifier, owner)
         packed_csv = datasets[identifier]["csv_zlib"]
     return Response(zlib.decompress(packed_csv), media_type="text/csv", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/knowledge/faults")
+def fault_knowledge():
+    return {"entries": fault_catalogue()}
 
 
 @app.post("/api/fault-diagnosis")
@@ -1024,9 +1187,11 @@ async def resume_agent(identifier: str, request: Request, owner: str = Depends(f
 
 
 @app.post("/api/jobs/{identifier}/analysis-copy")
-def copy_analysis(identifier: str, owner: str = Depends(session)):
+def copy_analysis(identifier: str, owner: str = Depends(session), target_archive: ArchiveTarget | None = None,
+                  x_archive_key: str | None = Header(None)):
     """Copy a completed experiment into a fresh owner; never execute a new fit."""
     throttle(owner, "analysis-copy", 6)
+    destination = archive_destination(x_archive_key, target_archive)
     with lock:
         source = jobs.get(identifier)
         if not source or source["owner"] != owner:
@@ -1036,9 +1201,16 @@ def copy_analysis(identifier: str, owner: str = Depends(session)):
         stored = datasets.get(source["dataset_id"])
         if not stored or stored["owner"] != owner:
             raise HTTPException(404, "实验结果已过期，无法复制到新对话。请重新辨识后再试。")
+        if destination and stored.get("archive_account") not in (None, destination[0]):
+            raise HTTPException(403, "Archive does not own this dataset")
         copied = json.loads(json.dumps({key: value for key, value in source.items() if key != "worker"}))
-        target = str(uuid.uuid4())
-        dataset = add_dataset(zlib.decompress(stored["csv_zlib"]), stored["data"].name, target)
+    target = str(uuid.uuid4())
+    # A temporary analysis copy still belongs to its original archive. Later
+    # copies must observe the same recovery code and any intervening clear.
+    dataset = add_dataset(zlib.decompress(stored["csv_zlib"]), stored["data"].name, target,
+                          destination=destination or (stored.get("archive_account"), None),
+                          keep_dataset_id=copied["dataset_id"], copy_source=stored.get("archive_source"))
+    with lock:
         if len(jobs) >= 24:
             removable = next((key for key, job in jobs.items() if key != identifier and job["status"] not in ("queued", "running")), None)
             if removable:
@@ -1069,4 +1241,5 @@ app.include_router(archive.router)
 app.mount("/", StaticFiles(directory=ROOT / "frontend", html=True), name="frontend")
 # Added last so CORS also wraps auth and payload-limit error responses.
 app.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=["GET", "POST", "DELETE"],
+                   expose_headers=["Retry-After"],
                    allow_headers=[APP_TOKEN_HEADER, "Content-Type", "X-Session-ID", "X-Task-Batch", "X-Archive-Key", "X-Archive-Protocol"], allow_credentials=False)

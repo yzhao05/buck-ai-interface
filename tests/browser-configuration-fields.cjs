@@ -18,8 +18,8 @@ const {chromium}=require(process.env.PLAYWRIGHT_PATH || '../.tmp/browser/node_mo
    await route.fulfill({json:{mode:'deepseek',answer:'Validated',sources:[],tool_calls:[],job_id:null,ui_action:{id:body.ui_context.request_id,type:'configure_identification',open_panel:false,changes:{},start_after_apply:false,
      execution_selection:{methods,pwm_sources:[action.changes?.pwm_source||body.ui_context.pwm_source_setting||body.ui_context.options.pwm_source],method_evidence:'Previously confirmed in this fixture',pwm_evidence:'Previously confirmed in this fixture'},...action}}});
   });
-  const ready=()=>page.waitForFunction(()=>state.connected&&activeConversation&&!historyLocked()&&!archiveRunning);
-  const send=async(text,patch)=>{action=patch;await page.locator('#chat-input').fill(text);await page.locator('#send-chat').click();await ready();};
+  const ready=(timeout=30000)=>page.waitForFunction(()=>state.connected&&activeConversation&&!historyLocked()&&!archiveRunning,undefined,{timeout});
+  const send=async(text,patch,timeout)=>{action=patch;await page.locator('#chat-input').fill(text);await page.locator('#send-chat').click();await ready(timeout);};
   const answer=()=>page.locator('.message.assistant').last().locator('.message-content').innerText();
   await page.goto('http://127.0.0.1:8018');await ready();
   await page.evaluate(()=>{toggleSection('toggle-experiment','experiment-content','实验配置',true);toggleSection('toggle-import','import-content','导入波形',true);});
@@ -49,8 +49,10 @@ const {chromium}=require(process.env.PLAYWRIGHT_PATH || '../.tmp/browser/node_mo
   assert.deepEqual(await page.evaluate(()=>BuckCircuit.read()),{...controller,R1_ohm:12000});
   const all=await page.evaluate(()=>Object.fromEntries(BuckCircuit.specs.map(([key,,,scale,value])=>[key,Number((value*scale).toPrecision(15))])));
   await send('设置所有控制器字段',{changes:{controller:all}});assert.deepEqual(await page.evaluate(()=>BuckCircuit.read()),all);
-  // Manual input inventory: every experimental control maps to a chat field.
-  assert.deepEqual(await page.evaluate(()=>experimentFields.filter(id=>!['reasoning-mode','controller-image','controller-image-name','controller-image-library','controller-parameters','controller-confirmed','selected-result','chat-images','chat-pdf'].includes(id)&&!Object.values(configurationFields).some(s=>s[0]===id)&&!BuckCircuit.parts.some(part=>id==='seed-'+part[2]))),[]);
+  // A device selects which uploads are visible. It is persisted with the
+  // form, but must never be editable as an identification parameter.
+  assert.equal(await page.locator('#device-workspace-value').getAttribute('type'),'hidden');
+  assert.deepEqual(await page.evaluate(()=>experimentFields.filter(id=>!['reasoning-mode','controller-image','controller-image-name','controller-image-library','controller-parameters','controller-confirmed','selected-result','chat-images','chat-pdf'].includes(id)&&!Object.values(configurationFields).some(s=>s[0]===id)&&!BuckCircuit.parts.some(part=>id==='seed-'+part[2]))),['device-workspace-value']);
   const mapping=await page.evaluate(()=>state.mapping);
   await send('修改时间单位为ms',{mapping:{time_unit:'ms'}});assert.equal(await page.locator('#time-unit').inputValue(),'ms');
   await send('恢复s',{mapping:{time_unit:'s'}});assert.deepEqual(await page.evaluate(()=>state.mapping),mapping);
@@ -88,7 +90,11 @@ const {chromium}=require(process.env.PLAYWRIGHT_PATH || '../.tmp/browser/node_mo
   assert.equal(await page.locator('#truth-l').inputValue(),'1000');assert(await page.evaluate(()=>Boolean(parameterComparison())));
   await send('选择诊断参考',{analysis:{reference_csv_id:csv.id}});assert.match(await answer(),/同一实验/);assert.equal(await page.locator('#diagnostic-reference-confirm').isChecked(),false);
   await send('确认参考来自同一实验同一工况',{analysis:{reference_confirmed:true}});assert.equal(await page.locator('#diagnostic-reference-confirm').isChecked(),true);
+  await page.evaluate(()=>exportReports({filesOnly:true}));
+  assert(await page.locator('#report-pdf-link').getAttribute('href'));
   await send('清空参考和真实C',{analysis:{reference_csv_id:null,truth_C_F:null}});assert.equal(await page.locator('#truth-c').inputValue(),'');
+  assert.equal(await page.evaluate(()=>parameterComparison()),null);
+  for(const id of ['report-pdf-link','report-json-link'])assert.equal(await page.locator('#'+id).getAttribute('href'),null);
   // Requesting a run asks for circuit confirmation first; a plain confirmation resumes once.
   await page.locator('#controller-confirmed').evaluate(el=>el.value='no');
   await send('改用重建PWM并开始',{changes:{pwm_source:'controller'},start_after_apply:true});
@@ -105,11 +111,15 @@ const {chromium}=require(process.env.PLAYWRIGHT_PATH || '../.tmp/browser/node_mo
   assert.equal(chats.at(-1).ui_context.pending_start,true);assert.equal(fits.length,2);assert.equal(fits[1].options.controller_confirmed,true);
   assert.equal(fits[1].options.pwm_source,'controller');
   // A confirmation resumes the existing multi-run plan, never a standalone fit.
+  // The job endpoints above are mocked. Simulate PANN availability for the
+  // plan even when the local test environment has no PyTorch installation.
+  await page.evaluate(()=>document.querySelector('#fit-method [value="pann"]').disabled=false);
   await page.locator('#controller-confirmed').selectOption('no');
   await send('运行重建PWM下两种方法',{type:'identification_plan',parser:'deepseek',version:2,filename:null,methods:['weighted_integral','pann'],changes:{pwm_source:'controller',mode:'LC'}});
   assert.equal(await page.evaluate(()=>currentIdentificationPlan().status),'paused');assert.equal(fits.length,2);
   await send('确认',{changes:{controller_confirmed:true},start_after_apply:true});
-  assert.equal(chats.at(-1).ui_context.pending_start,true);assert.equal(fits.length,3);
+  assert.equal(chats.at(-1).ui_context.pending_start,true);
+  assert.equal(fits.length,3,await page.locator('#plan-note').innerText());
   assert.equal(fits[2].options.method,'weighted_integral');
   assert.equal(await page.evaluate(()=>currentIdentificationPlan().jobId),null);
   assert.match(await page.locator('#plan-note').innerText(),/test stop/);
@@ -169,7 +179,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_PATH || '../.tmp/browser/node_mo
     capacitor_esr_ohm:.12,capacitor_esl_h:15e-9,switch_resistance_ohm:.04,end_s:.0002}});
   await page.unroute('**/api/identify'); // Submit to the actual FitOptions validator and solver.
   const submission=page.waitForResponse(response=>response.url().endsWith('/api/identify'));
-  await send('Start CircuitFit',{start_after_apply:true});
+  await send('Start CircuitFit',{start_after_apply:true},180000); // Real solver can exceed Playwright's 30 s default on CPU.
   assert.equal((await submission).status(),202);
   assert.equal(fits[3].options.inductance_h,null);
   assert.equal(fits[3].options.method,'circuit_fit');

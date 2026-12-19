@@ -20,6 +20,10 @@ function experimentSnapshot(result) {
   // Keep numerical evidence and settings; raw curves/epoch traces remain in reports.
   return JSON.parse(JSON.stringify(result,(key,value)=>["chart","epoch_history","history"].includes(key) ? undefined : value));
 }
+function resultDataset(result, saved) {
+  return {filename:result.filename || saved?.dataset?.filename || "",
+    sha256:result.file_sha256 || saved?.dataset?.sha256 || ""};
+}
 function displayedExperiment() {
   if(!state.resultId || !state.result?.parameters)return null;
   const saved=state.savedRun?.id===state.resultId?state.savedRun:
@@ -27,7 +31,7 @@ function displayedExperiment() {
   const result=experimentSnapshot(state.result), comparison=parameterComparison(), now=Date.now();
   // Never borrow metadata from another result or the editable input dataset.
   return {id:state.resultId,created:saved?.created??now,updated:saved?.updated??now,
-    dataset:{filename:result.filename||saved?.dataset.filename||'',sha256:result.file_sha256||saved?.dataset.sha256||''},
+    dataset:resultDataset(result,saved),
     result,ground_truth:comparison?{result_id:state.resultId,...comparison.ground_truth}:null};
 }
 function resultLibraryRuns(){
@@ -63,8 +67,9 @@ function captureExperiment({updateTruth=false}={}) {
   // Restoring a stale tab/card must not turn old UI values into a new truth edit.
   // Only explicit edits/calculation may update an existing run's comparison.
   if (old && !updateTruth) {activeConversation.experiments=runs;return;}
+  const saved=state.savedRun?.id===state.resultId ? state.savedRun : old;
   const run={id:state.resultId,created:old?.created || Date.now(),updated:old?.updated || Date.now(),
-    dataset:state.savedRun?.dataset || {filename:state.dataset?.filename || "",sha256:state.dataset?.sha256 || ""},
+    dataset:resultDataset(state.result,saved),
     result:experimentSnapshot(state.result),
     ground_truth:comparison ? {result_id:state.resultId,...comparison.ground_truth} : null};
   if (!old || JSON.stringify({...old,updated:0})!==JSON.stringify({...run,updated:0})) run.updated=Math.max(Date.now(),(old?.updated || 0)+1);
@@ -80,8 +85,13 @@ async function recoverExperiments() {
   try {
     const response=await api("/api/experiments");
     if (activeConversation!==record) return;
+    const previous=record.experiments || [], catalog=record.device_catalog;
     for (const [id,device] of Object.entries(response.device_jobs || {})) BuckDevices.jobStarted(id,device);
-    record.experiments=mergeExperiments(record.experiments,response.experiments);
+    const merged=mergeExperiments(previous,response.experiments);
+    // Reopening a just-synced conversation must not mark it as unsaved
+    // when the temporary job cache contributed nothing.
+    if (catalog===record.device_catalog && previous.length===merged.length && merged.every((run,i)=>run===previous[i])) return;
+    record.experiments=merged;
     persistConversation();
   } catch (error) {
     if (error.status!==404) historyWarning("旧实验缓存暂未恢复，请检查后端连接后重试。");
@@ -130,7 +140,7 @@ function renderResultLibrary() {
     button.append(name,detail);button.onclick=()=>void selectExperiment(run.id);list.append(button);
   }
 }
-async function selectExperiment(id,{fetchFull=true,persist=true,fromChat=false}={}) {
+async function selectExperiment(id,{fetchFull=true,persist=true,fromChat=false,attachment=null}={}) {
   if((fromChat ? state.busy||state.syncBusy||state.job : historyLocked()) || !activeConversation)return;
   if(persist && !persistConversation()){notice("当前会话尚未完整保存，已保留在本页；请先重试保存或同步。");return;}
   const run=readConversation(activeConversation.id)?.experiments?.find(item=>item.id===id);
@@ -142,18 +152,18 @@ async function selectExperiment(id,{fetchFull=true,persist=true,fromChat=false}=
     let result=structuredClone(run.result);
     if(fetchFull && state.connected){
       try{const job=await api(`/api/jobs/${id}`,{timeout:5000});
-        if(job.status==="complete" && job.result.file_sha256===run.dataset.sha256 && JSON.stringify(job.result.parameters)===JSON.stringify(run.result.parameters))result=job.result;
+        if(job.status==="complete" && job.result.file_sha256===run.dataset.sha256){
+          const expected=run.result.parameters, actual=job.result.parameters;
+          if(actual && Object.keys(actual).length===Object.keys(expected).length &&
+             Object.entries(expected).every(([key,value])=>actual[key]===value)) result=job.result;
+        }
       }catch{/* A durable snapshot remains viewable after the job cache expires. */}
     }
     if(batch!==taskBatch)return;
     state.savedRun=structuredClone(run);state.resultId=run.id;
     state.result={...result,filename:result.filename || run.dataset.filename,file_sha256:result.file_sha256 || run.dataset.sha256};
-    state.truthDraft={l:"",c:""};state.truthComparison=null;state.truthError="";
-    if(run.ground_truth){
-      const truth=run.ground_truth;
-      state.truthDraft={l:String(truth.L_H*1e6),c:String(truth.C_F*1e6)};
-      state.truthComparison={result_id:run.id,parameters:{L_H:result.parameters.L_H,C_F:result.parameters.C_F},ground_truth:{L_H:truth.L_H,C_F:truth.C_F}};
-    }
+    if(attachment?.resultId===run.id)restoreTruthComparison(attachment);
+    else restoreTruthValues(result,run.ground_truth,run.id);
     $("selected-result").value=run.id;
     setIdentificationOpen(true);displayResult();renderResultLibrary();
   }catch(error){notice(error.message);}

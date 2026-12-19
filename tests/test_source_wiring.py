@@ -8,9 +8,14 @@ ROOT=Path(__file__).resolve().parents[1]
 
 def test_html_assets_and_literal_dom_references_exist():
     html=(ROOT/'frontend/index.html').read_text(encoding='utf-8')
-    ids=set(re.findall(r'\bid="([^"]+)"',html))
+    elements=re.findall(r'\sid="([^"]+)"',html)
+    ids=set(elements)
+    assert len(ids)==len(elements), 'Duplicate DOM id'
+    for targets in re.findall(r'\s(?:for|list|aria-controls|aria-describedby|aria-labelledby)="([^"]+)"',html):
+        assert set(targets.split()) <= ids, targets
+    packaged={p.relative_to(ROOT/'frontend').as_posix() for p in (ROOT/'frontend').rglob('*') if p.is_file()}
     for asset in re.findall(r'(?:src|href)="\./([^"?]+)',html):
-        assert (ROOT/'frontend'/asset).is_file(),asset
+        assert asset in packaged,asset  # Case-sensitive even on Windows.
     scripts=set(re.findall(r'<script[^>]+src="\./([^"?]+)',html))
     for path in (ROOT/'frontend').glob('*.js'):
         assert path.name in scripts,f'Frontend module is not loaded: {path.name}'

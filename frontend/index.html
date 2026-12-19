@@ -10,11 +10,14 @@
   <script src="./parameter-status.js" defer></script>
   <script src="./device-workspaces.js" defer></script>
   <link rel="stylesheet" href="./workspace.css?v=fault-diagnosis-1">
-  <link rel="stylesheet" href="./comparison-view.css">
-<script src="./config.js" defer></script><script src="./i18n.js?v=fault-diagnosis-1" defer></script><script src="./vendor/markdown-it-15.0.3.min.js" defer></script><script src="./markdown.js" defer></script><script src="./attachments.js" defer></script><script src="./circuit.js" defer></script><script src="./experiments.js" defer></script><script src="./analyses.js" defer></script><script src="./chat-images.js" defer></script><script src="./history.js" defer></script><script src="./sync.js" defer></script><script src="./csv-library.js" defer></script><script src="./configuration-fields.js" defer></script><script src="./identification-plan.js" defer></script><script src="./report-files.js" defer></script><script src="./agent-harness.js" defer></script><script src="./fault-diagnosis.js" defer></script><script src="./app.js?v=fault-diagnosis-1" defer></script>
-  <script src="./comparison-actions.js" defer></script>
-  <script src="./comparison-trends.js" defer></script>
-  <script src="./comparison-view.js" defer></script>
+  <link rel="stylesheet" href="./comparison-view.css?v=fault-library-1">
+  <script src="./scenarios.js?v=scenarios-2" defer></script>
+<script src="./config.js" defer></script><script src="./i18n.js?v=fault-library-1" defer></script><script src="./vendor/markdown-it-15.0.3.min.js" defer></script><script src="./markdown.js" defer></script><script src="./attachments.js" defer></script><script src="./circuit.js" defer></script><script src="./experiments.js" defer></script><script src="./analyses.js" defer></script><script src="./chat-images.js" defer></script><script src="./history.js" defer></script><script src="./sync.js" defer></script><script src="./csv-library.js" defer></script><script src="./configuration-fields.js" defer></script><script src="./identification-plan.js" defer></script><script src="./report-files.js" defer></script><script src="./agent-harness.js" defer></script><script src="./truth-comparison.js" defer></script><script src="./fault-diagnosis.js?v=scenarios-2" defer></script><script src="./app.js?v=scenarios-2" defer></script>
+  <script src="./fault-evidence.js?v=scenarios-2" defer></script>
+  <script src="./fault-library.js?v=fault-library-1" defer></script>
+  <script src="./comparison-actions.js?v=scenarios-2" defer></script>
+  <script src="./comparison-trends.js?v=scenarios-2" defer></script>
+  <script src="./comparison-view.js?v=fault-library-1" defer></script>
   <script src="./baseline-manuals.js" defer></script>
   <script src="./device-baseline.js" defer></script>
   <script src="./workspace-commands.js" defer></script>
@@ -45,7 +48,7 @@
           <button type="button" class="button ghost small" id="device-workspace-restore" hidden>加载上次波形</button>
           <input type="hidden" id="device-workspace-value" value="">
         </div>
-        <label class="dropzone" id="dropzone" for="csv-file"><span class="upload-icon" aria-hidden="true">↥</span><strong>拖入 PLECS CSV</strong><span>或点击选择文件 · 最大 32 MiB</span><input type="file" id="csv-file" accept=".csv,text/csv"></label>
+        <label class="dropzone" id="dropzone" for="csv-file"><span class="upload-icon" aria-hidden="true">↥</span><strong>拖入 PLECS CSV</strong><span>可多选 · 每份最大 32 MiB</span><input type="file" id="csv-file" accept=".csv,text/csv" multiple></label>
         <p id="csv-import-status" role="status" hidden></p>
         <div class="csv-library">
           <div class="csv-library-heading"><button type="button" class="button ghost" id="load-demo">加载内置实验示例</button><button type="button" id="toggle-csv-library" class="section-toggle" aria-label="选择历史 CSV" aria-expanded="false" aria-controls="csv-library-menu">⌄</button></div>
@@ -140,8 +143,8 @@
       <div class="chat-messages" id="chat-messages" aria-live="polite">
         <div class="welcome"><span class="eyebrow">LET’S INVESTIGATE</span><h3>上传仿真波形，<br>识别电感、电容和电阻。</h3><p>选择 PANN 或加权积分方法计算 L、C、R，向 AI 提问，分析辨识误差并获取参数调整建议。</p></div>
         <div class="suggestions"><button data-prompt="请分析当前波形的特点和需要注意的问题">理解我的仿真波形 <span>↗</span></button><button data-prompt="请分析当前结果的误差原因，并给出下一轮修改计划">分析误差，规划下一步 <span>↗</span></button>
-          <button type="button" id="open-maintenance" aria-controls="comparison-panel">维护分析 <span aria-hidden="true">↗</span></button>
-          <button type="button" id="open-fault-diagnosis" aria-controls="comparison-panel">故障诊断 <span aria-hidden="true">↗</span></button>
+          <button type="button" id="open-maintenance" aria-controls="comparison-panel">参数退化监测 <span aria-hidden="true">↗</span></button>
+          <button type="button" id="open-fault-diagnosis" aria-controls="comparison-panel">突发故障诊断 <span aria-hidden="true">↗</span></button>
         </div>
       </div>
       <input id="identification-plan-state" type="hidden">
@@ -208,9 +211,27 @@
           </form>
         </section>
         <div class="comparison-entries" role="group" aria-label="分析类型">
-          <button type="button" id="compare-maintenance" aria-pressed="true">维护分析</button>
-          <button type="button" id="compare-fault" aria-pressed="false">故障诊断</button>
+          <button type="button" id="compare-maintenance" aria-pressed="true">参数退化监测</button>
+          <button type="button" id="compare-fault" aria-pressed="false">突发故障诊断</button>
         </div>
+        <details id="fault-library" class="card comparison-card fault-only">
+          <summary>故障知识库</summary>
+          <p class="field-note">按元件浏览工况 C 仿真案例。无需上传 CSV，浏览不会改变诊断结果。</p>
+          <div class="fault-library-filters">
+            <label><span>元件分类</span>
+              <select id="fault-library-component" disabled><option value="">全部元件</option></select>
+            </label>
+            <label><span>搜索案例</span>
+              <input type="search" id="fault-library-search" placeholder="编号、名称、旧称或关键词" maxlength="100" autocomplete="off" disabled>
+            </label>
+          </div>
+          <div class="fault-library-actions">
+            <span id="fault-library-count" role="status" aria-live="polite"></span>
+            <button type="button" class="text-button" id="fault-library-reset" hidden>重置筛选</button>
+            <button type="button" class="text-button" id="fault-library-retry" hidden>重新加载</button>
+          </div>
+          <div id="fault-library-results"></div>
+        </details>
         <section class="card comparison-card" aria-labelledby="comparison-wave-title">
           <h2 id="comparison-wave-title">波形对比</h2>
           <div class="compare-selects">
@@ -237,7 +258,21 @@
             </select>
           </div>
           <div id="compare-trends" class="maintenance-only">
+            <div class="trend-toolbar">
+              <div class="segmented" role="group" aria-label="趋势显示方式">
+                <button type="button" id="trend-split" aria-pressed="true">分图</button>
+                <button type="button" id="trend-combined" aria-pressed="false">L / C 同图</button>
+              </div>
+              <button type="button" id="trend-local-open" class="button subtle small" title="按行读取 stage,L_uH,C_uF 三列，仅在本页预览。">打开趋势 CSV</button>
+              <input id="trend-local-file" type="file" accept=".csv,text/csv" hidden>
+            </div>
+            <div class="trend-toolbar" id="trend-local-source" hidden>
+              <strong id="trend-local-name"></strong>
+              <button type="button" id="trend-local-clear" class="text-button">返回设备记录</button>
+            </div>
+            <p id="trend-local-error" class="field-note" role="alert" hidden></p>
             <div class="trend-controls">
+              <select id="trend-group" aria-label="退化分组" hidden></select>
               <details id="trend-parameters">
                 <summary><span>显示参数</span> <strong id="trend-selected"></strong></summary>
                 <p class="field-note">最多显示两张图。更换参数时，请先取消一项。</p>
@@ -253,9 +288,9 @@
               </details>
             </div>
             <p id="trend-hint" class="field-note" role="status"></p>
-            <div id="trend-screen" hidden></div>
             <div id="trend-charts"></div>
-            <p class="field-note trend-report-note">勾选 CSV 更新趋势图和阈值检查。解释与报告使用下方 A/B 记录。</p>
+            <div id="trend-screen" hidden></div>
+            <p id="trend-report-note" class="field-note trend-report-note">勾选 CSV 更新趋势图和阈值检查。解释与报告使用下方 A/B 记录。</p>
           </div>
           <div class="compare-selects">
             <label><span>参考结果 A</span><select id="compare-run-a"></select></label>
@@ -275,7 +310,9 @@
           <label class="compare-confirm fault-only"><input type="checkbox" id="compare-healthy-reference"><span>已确认 A 是相同初态、同工况的健康波形</span></label>
           <button type="button" class="button secondary small fault-only" id="compare-diagnose" disabled>检测波形差异原因</button>
           <p class="field-note fault-only" id="compare-diagnosis" role="status"></p>
+          <div id="compare-fault-evidence" class="fault-only" hidden></div>
           <label><span>人工判定</span><select id="compare-conclusion"></select></label>
+          <p id="compare-agent-note" class="field-note fault-only" hidden>点击「让 Agent 解释对比结果」会将所选 A/B 的波形摘要、诊断证据及已选辨识结果发送给助手。</p>
           <div class="result-actions">
             <button type="button" class="button subtle small" id="compare-explain" disabled>让 Agent 解释对比结果</button>
             <button type="button" class="button subtle small" id="compare-export" disabled>导出对比报告</button>
@@ -285,6 +322,7 @@
         </section>
         <details class="card fault-card" id="fault-panel" hidden>
           <summary>器件故障检测</summary>
+          <p class="field-note">此处的检测与上方 A/B 对比相互独立。要让 Agent 解释这组波形，请在上方选取相同的 A/B 波形并检测。</p>
           <p class="field-note"><span>当前导入的待测 CSV</span> · <span id="fault-subject-name"></span></p>
           <p class="field-note">选用相同 Buck 电路、输入、初态和初始负载的健康记录。两份记录都要从启动开始，包含实际门极 PWM 和事件前的健康波形。</p>
           <p class="field-note">候选原因按波形与工况 C 校准记录的相似程度给出。其他工况的定位能力尚未验证。异常时刻是首次可见变化的估计值。</p>
@@ -340,10 +378,11 @@
         <div id="result-parasitics" class="parameter-grid" hidden><div><span id="result-rl-label">电感绕组电阻 rL</span><strong id="result-rl">—</strong><small>Ω</small></div><div><span id="result-rc-label">电容 ESR rC</span><strong id="result-rc">—</strong><small>Ω</small></div></div>
         <div id="full-stage-results" class="parameter-grid" hidden></div>
         <section id="truth-comparison" class="truth-comparison" aria-label="参数真值对照">
-          <div class="two-fields"><label>真实电感 L<div class="unit-input"><input id="truth-l" type="number" step="any" min="0" placeholder="输入真实电感" disabled><span>μH</span></div></label><label>真实电容 C<div class="unit-input"><input id="truth-c" type="number" step="any" min="0" placeholder="输入真实电容" disabled><span>μF</span></div></label></div>
+          <p id="truth-hint" class="field-note" hidden>可只填写有真值的待辨识参数。</p>
+          <div id="truth-fields" class="two-fields"></div>
           <button id="calculate-parameter-error" class="button subtle small" type="button" disabled>计算相对误差</button>
           <p id="truth-error" role="alert" hidden></p>
-          <div id="parameter-error-values" class="parameter-error-values" hidden aria-live="polite"><div><span>电感相对误差</span><strong id="parameter-error-l"></strong></div><div><span>电容相对误差</span><strong id="parameter-error-c"></strong></div></div>
+          <div id="parameter-error-values" class="parameter-error-values" hidden aria-live="polite"></div>
         </section>
         <div id="validation" class="validation" hidden><div><span>留出电流 RMSE</span><strong id="rmse-i"></strong></div><div><span>留出电压 RMSE</span><strong id="rmse-v"></strong></div></div>
         <section id="result-assessment" class="result-assessment" hidden aria-label="结果分项判断">

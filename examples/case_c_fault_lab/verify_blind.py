@@ -13,15 +13,15 @@ from pathlib import Path
 
 GROUPS = {"blind": 403, "blind_phase": 428}
 NAMES = {
-    "healthy": "健康对照", "output_load_step": "正常负载突增",
-    "mosfet_short": "MOSFET 漏源近短路", "mosfet_open": "MOSFET 主通道近开路",
-    "gate_drive_loss": "门极驱动丢失", "gate_source_damage": "栅源损伤的门极钳低等效",
-    "diode_open": "续流二极管近开路", "diode_short": "续流二极管近短路",
-    "capacitor_open": "电容支路近开路", "capacitor_leakage": "电容漏电",
-    "capacitor_short": "电容内部近短路", "capacitance_loss": "有效容量损失",
-    "capacitor_esr": "电容 ESR 突增", "intermittent_contact": "电容支路间歇接触",
-    "winding_open": "电感绕组近开路", "shorted_turns": "绕组匝间短路",
-    "core_damage": "磁芯损伤的有效电感下降等效",
+    "healthy": "健康状态", "output_load_step": "负载突增",
+    "mosfet_short": "MOSFET 漏源短路", "mosfet_open": "MOSFET 无法导通",
+    "gate_drive_loss": "MOSFET 驱动信号丢失", "gate_source_damage": "MOSFET Vgs 过低",
+    "diode_open": "续流二极管开路", "diode_short": "续流二极管短路",
+    "capacitor_open": "电容开路", "capacitor_leakage": "电容漏电",
+    "capacitor_short": "电容短路", "capacitance_loss": "电容量突降",
+    "capacitor_esr": "电容 ESR 突增", "intermittent_contact": "电容接触不良",
+    "winding_open": "电感断路", "shorted_turns": "电感内部线圈短路",
+    "core_damage": "电感量突降",
 }
 MEANING = {"normal": "未见异常", "inconclusive": "证据不足", "abnormal": "检测到变化"}
 
@@ -73,9 +73,9 @@ def report(require_browser=False, browser_dir="browser"):
              "在同一健康启动条件下，每次只注入一种故障。输入为 28 V，主负载 6 Ω，开关频率 100 kHz。每份波形长 800 µs，PLECS 内部步长 2 ns。"
              "网页使用绕组电流、输出端电压和 T1 实际门极，与一次独立健康运行按时间比较。", "",
              "## 独立验证", "",
-             "用 343 µs 和 463 µs 两批注入记录建立波形特征库。MOSFET 主通道开路的早期标定在 343 µs 遇到原生求解器过零失败，改到 344 µs，保持电路和 2 ns 步长。"
+             "用 343 µs 和 463 µs 两批注入记录建立波形特征库。F08「MOSFET 无法导通」的早期标定在 343 µs 遇到原生求解器过零失败，改到 344 µs，保持电路和 2 ns 步长。"
              "随后对匿名波形逐份推断，保存预测后才按答案表统计。403 µs 和 428 µs 相差 2.5 个开关周期，后者相对前者错开半个周期。器件值、控制器和故障强度沿用工况 C。", "",
-             "| 注入时刻 | 故障组检测到变化 | 返回候选包含注入类型 | 注入类型为唯一候选 | 健康对照 | 正常负载突增 |",
+             "| 注入时刻 | 故障组检测到变化 | 返回候选包含注入类型 | 注入类型为唯一候选 | 健康状态 | 负载突增 |",
              "|---|---|---|---|---|---|"]
     for group, event in GROUPS.items():
         payload = json.loads((LAB / ("predictions_" + group + ".json")).read_text(encoding="utf8"))
@@ -134,22 +134,23 @@ def report(require_browser=False, browser_dir="browser"):
         lines += ["", f"403 µs 组共有 {seen} 份浏览器记录。经逐份核对输入、标定库、状态、候选、起点和解释，"
                    f"{matched}/{len(key)} 份与本次盲测一致。[浏览器原始记录]({browser_dir}/)"]
     phase = groups["blind_phase"]
-    lines += ["", f"间歇接触在 428 µs 组返回 {len(phase['intermittent_contact']['candidates'])} 个候选。"]
+    lines += ["", f"F04「电容接触不良」在 428 µs 组返回 {len(phase['intermittent_contact']['candidates'])} 个候选。"]
     cap_onset = phase["capacitance_loss"]["event_time_s"]
     if cap_onset is not None:
-        lines.append(f"同组有效容量损失在 {cap_onset*1e6:.3f} µs 检出，估计值相对实际断开时刻相差 {cap_onset*1e6-428:+.3f} µs。")
+        lines.append(f"同组 C01「电容量突降」在 {cap_onset*1e6:.3f} µs 检出，估计值相对实际断开时刻相差 {cap_onset*1e6-428:+.3f} µs。")
     legacy_paths = {stem: LAB / "legacy" / (alias(stem) + ".json") for stem in key}
     if all(p.is_file() for p in legacy_paths.values()):
         lines.extend(legacy_summary(key, legacy_paths))
     lines += ["", "## 在网页复现", "",
               "1. 将上表任一故障 CSV 作为主波形上传。映射 time（s）、iL（A）、vo（V）、pwm（实际 T1 门极）。",
-              "2. 将右栏切换到「波形与辨识结果对比」，在底部展开「器件故障检测」，选择[健康参考 CSV](reference/healthy_C.csv)，确认相同的四列映射。",
-              "3. 点击「对比波形并检测故障」，查看变化起点和全部候选。可先比较 MOSFET 主通道近开路与漏源近短路两行，再试健康和负载对照。", "",
+              "2. 将右栏切换到「波形与辨识结果对比」，选择「突发故障诊断」，在底部展开「器件故障检测」，选择[健康参考 CSV](reference/healthy_C.csv)，确认相同的四列映射。",
+              "3. 点击「对比波形并检测故障」，查看变化起点和全部候选。可先比较「MOSFET 无法导通」与「MOSFET 漏源短路」两行，再试「健康状态」和「负载突增」。", "",
               "## 解释范围", "",
               "两份记录应使用相同的电源、负载计划、控制器、初态和起始时刻，前五个开关周期应健康。100 kHz 时按 0.625 µs 分箱，"
               "变化起点反映可分辨的持续偏差。分类需要约 20 个后续开关周期，记录末尾的故障可能只触发报警。", "",
-              "开短路采用有限高阻或低阻模拟。驱动丢失与门极钳低可产生相同的四列波形，定位需另测驱动器输出、栅源电压和驱动电流。"
-              "有效电感下降也允许磁芯损伤以外的物理解释。验证覆盖工况 C 的单故障、无附加噪声仿真。", "",
+              "开短路采用有限高阻或低阻模拟。F12「MOSFET 驱动信号丢失」与 F13「MOSFET Vgs 过低」在本模型中产生相同的四列波形。"
+              "F13 描述一种可能的现象。CSV 只记录数字门极状态，未独立测量栅源电压，无法区分这两项。"
+              "F07「电感量突降」也可能由磁芯损伤以外的原因引起。验证覆盖工况 C 的单故障、无附加噪声仿真。", "",
               "[模型接线与导出](模型接线与等效边界.md) · [403 µs 预测](predictions_blind.json) · [428 µs 预测](predictions_blind_phase.json)"]
     if (LAB / "calibration_evidence.json").exists():
         lines.append("[标定记录](calibration_evidence.json)")
@@ -179,7 +180,7 @@ def legacy_summary(key, paths):
     lines += ["", f"留出电流或电压 NRMSE 超过 5% 的故障有 {sum(fault_flags.values())}/{len(fault_flags)} 个。"
               f"低于阈值的故障包括{'、'.join(missed) or '无'}。"]
     if "output_load_step" in exceed:
-        lines.append(f"正常负载阶跃{'也超限' if exceed['output_load_step'] else '未超限'}。")
+        lines.append(f"T01「负载突增」{'也超限' if exceed['output_load_step'] else '未超限'}。")
     lines += ["", "PANN 用实际门极作为功率级输入。门极停脉冲的故障记录仍可能得到很小的电流和电压残差。"
               "健康记录本身也可能触发弱可辨识或训练稳定性提示。"]
     return lines

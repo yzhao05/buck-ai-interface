@@ -22,6 +22,9 @@ function savedToken(address) {
 let base = savedValue("buck-api-url") || config.apiBaseUrl || (local ? location.origin : "");
 let accessToken = savedToken(base);
 let gzipCsvBackend = null;
+let archiveDatasetBackend = null;
+let archiveUploadBackend = null;
+let archiveCommitBackend = null;
 let sessionId = crypto.randomUUID();
 let taskBatch = {id:crypto.randomUUID(), controller:new AbortController()};
 const pendingStops = new Map();
@@ -153,7 +156,8 @@ const httpErrorHints = {
   500: "后端处理请求时发生内部错误，请查看后端日志。",
   502: "网关未收到有效的后端响应。",
   503: "服务暂不可用。",
-  504: "网关等待后端响应超时。"
+  504: "网关等待后端响应超时。",
+  507: "服务器归档空间不足，CSV 未保存。请检查档案容量。"
 };
 
 function startCsvDeadline() {
@@ -190,7 +194,7 @@ async function prepareCsvTransfer(form, signal) {
 async function api(path, {method = "GET", body, signal, timeout, asBlob = false, archiveCode = "", archiveProtocol = "", owner = sessionId, batch = taskBatch} = {}) {
   if (!base) throw new Error("请在连接设置中填写魔搭创空间的应用地址，或启动本地后端。");
   const route = path.split(/[?#]/, 1)[0];
-  const csvPost = method === "POST" && ["/api/datasets", "/api/analyze"].includes(route);
+  const csvPost = method === "POST" && ["/api/datasets", "/api/datasets/from-archive", "/api/analyze"].includes(route);
   if (timeout === undefined && !signal) timeout = csvPost ? CSV_TIMEOUT_MS : 90000;
   if (route !== "/api/tasks/stop") {
     signal = signal ? AbortSignal.any([signal,batch.controller.signal]) : batch.controller.signal;
@@ -245,9 +249,10 @@ async function api(path, {method = "GET", body, signal, timeout, asBlob = false,
       const hint = httpErrorHints[response.status] || "服务返回错误，请按 HTTP 状态码检查该接口。";
       const detail = errorText(data, "");
       const reason = detail && detail !== hint ? hint + "\n" + detail : hint;
-      throw Object.assign(new Error(`HTTP ${response.status} · ${method} ${path.split(/[?#]/)[0]}\n${reason}`), {status:response.status});
+      throw Object.assign(new Error(`HTTP ${response.status} · ${method} ${path.split(/[?#]/)[0]}\n${reason}`),
+        {status:response.status,detail:data?.detail,retryAfter:Number(response.headers.get("Retry-After"))});
     }
-    if (method === "POST" && (route === "/api/datasets" || route === "/api/demo") &&
+    if (method === "POST" && ["/api/datasets","/api/datasets/from-archive","/api/demo"].includes(route) &&
         !(data?.dataset_id && data.filename && Array.isArray(data.columns) && data.suggested_mapping && Number.isInteger(data.rows))) {
       throw new Error("响应内容与接口格式不符，请检查后端地址或登录状态。");
     }
@@ -344,7 +349,8 @@ function controls() {
   for(const id of ["analyze-here","analyze-new"]) $(id).disabled=waiting || !state.result;
   if (!state.result) closeAnalysisMenu();
   renderAnalysisHistory();
-  for (const id of ["truth-l","truth-c","calculate-parameter-error"]) $(id).disabled=waiting || !state.result;
+  $("calculate-parameter-error").disabled=waiting || !state.result;
+  for (const input of $("truth-fields").querySelectorAll("input")) input.disabled=waiting || !state.result;
   window.BuckCircuit.setBusy(waiting); window.BuckCircuit.render();
   $("chat-input").disabled = state.syncBusy;
   $("open-settings").disabled = state.syncBusy || archiveRunning;
@@ -440,6 +446,9 @@ async function connect() {
     $("connection-status").className = "status connected";
     $("connection-status").replaceChildren(document.createElement("i"), window.BuckI18n.node("后端已连接"));
     gzipCsvBackend = health.csv_upload_gzip === true ? base : null;
+    archiveDatasetBackend = health.archive_dataset_import === true ? base : null;
+    archiveUploadBackend = health.archive_csv_upload === true ? base : null;
+    archiveCommitBackend = health.archive_dataset_commit === true ? base : null;
     setChatModels(health);
     const pannOption = $("fit-method").querySelector('[value="pann"]');
     pannOption.disabled = !health.pann_available;
@@ -535,18 +544,18 @@ function resultMatchesData(result) {
     && result.file_sha256 === state.dataset.sha256
     && Object.entries(state.mapping).every(([key,value]) => result.mapping?.[key] === value));
 }
-function resultMatchesCurrent(result) {
+function resultMatchesCurrent(result, {requireCurrentSolver=true}={}) {
   // Drafts may be temporarily blank/invalid while typing. They never invalidate a completed run.
   if (!resultMatchesData(result)) return false;
-  if (result.options?.mode === "FULL_STAGE" && !result.diagnostics?.fixed_step_s) return false;
+  if (requireCurrentSolver && result.options?.mode === "FULL_STAGE" && !result.diagnostics?.fixed_step_s) return false;
   // The new closed-loop solver covers free L and C with any free parasitic.
   const opts = result.options;
-  if (opts?.mode === "FULL_STAGE" && opts.method === "circuit_fit" && opts.pwm_source === "controller"
+  if (requireCurrentSolver && opts?.mode === "FULL_STAGE" && opts.method === "circuit_fit" && opts.pwm_source === "controller"
       && opts.inductance_h == null && opts.capacitance_f == null
       && BuckCircuit.parts.filter(([,field]) => opts[field] == null).length > 2
       && !result.diagnostics?.closed_loop_joint_strategy) return false;
   // Older measured-gate fits ranked starts on a subset of training observations.
-  if (usesCircuitFitSeeds() && !result.diagnostics?.multistart?.scoring_observations) return false;
+  if (requireCurrentSolver && usesCircuitFitSeeds() && !result.diagnostics?.multistart?.scoring_observations) return false;
   try {
     return Object.entries(options()).every(([key,value]) => value && typeof value === "object"
       ? (key !== "circuit_fit_initial" || Object.keys(value).length === Object.keys(result.options?.[key] || {}).length)
@@ -585,36 +594,72 @@ function fillMappings(dataset) {
   }
   for (const id of ["time-unit","current-unit","voltage-unit"]) $(id).selectedIndex = 0;
 }
-async function importData(file = null, resolveFile = null, confirmedMapping = null, deviceSource = null) {
+async function uploadCsvDataset(file,signal,{keep,reference=false,epoch,stageOnly=false,backupSource}={}) {
+  const archive=!reference && epoch!=null && canArchiveUpload() && !stageOnly;
+  // Local mode saves in the browser first and syncs in the background.
+  // Associate the temporary parse with this vault without writing a second CSV.
+  const localStage=file && !reference && !serverArchiveOnly() && supportsArchiveWrites() && archiveCommitBackend===base;
+  const device=BuckDevices.current().id;
+  const request={method:"POST",signal,archiveCode:archive || stageOnly || localStage ? archiveKey : ""};
+  let path="/api/demo";
+  if (file) {
+    path="/api/datasets"+(reference ? "?reference=true" : keep ? "?keep_dataset_id="+encodeURIComponent(keep) : "");
+    const form=new FormData();
+    form.append("file",file);
+    if (stageOnly || localStage) form.append("stage_only","true");
+    if ((archive || stageOnly) && backupSource) {
+      form.append("backup_conversation_id",backupSource.conversationId);
+      form.append("backup_epoch",String(backupSource.epoch));
+    }
+    if (archive) {
+      form.append("archive_epoch",String(epoch));
+      form.append("archive_device",device);
+    }
+    request.body=form;
+  } else if (archive) request.body={epoch,device};
+  const dataset=await api(path,request);
+  if (archive) verifyArchivedWave(dataset,dataset.archived_wave,epoch,device);
+  return dataset;
+}
+async function importData(file = null, entry = null, confirmedMapping = null, deviceSource = null, progress = "") {
   if (historyLocked()) return;
   // An explicit import belongs to the latest clear generation already received
   // locally. A later clear during this request must still invalidate this file.
-  const uploadEpoch=Math.max(activeConversation.file_epoch || 0,readConversation(activeConversation.id)?.file_epoch || 0);
+  const uploadEpoch=csvImportEpoch(entry);
   state.busy = true; controls(); notice();
   ui($("job-status"), "正在读取并检查数据…");
   const status = $("csv-import-status");
   status.hidden = false;
-  ui(status,resolveFile ? "正在从历史会话恢复 CSV…" : "正在读取并检查数据…");
+  ui(status,entry ? "正在从历史会话恢复 CSV…" : "正在读取并检查数据…");
   const {signal, timer} = startCsvDeadline();
-  let stage = "读取 CSV 失败";
+  const demo=!file && !entry;
+  let stage = "读取 CSV 失败", archived=false;
   try {
-    if (resolveFile) file = await waitForImport(resolveFile(signal), signal);
-    let uploaded;
+    const restored=entry && await waitForImport(resolveHistoricalCsv(entry,signal,
+      {copyEpoch:deviceSource ? null : uploadEpoch,keep:state.dataset?.dataset_id}),signal);
+    if (restored?.file) file=restored.file;
+    let uploaded=restored?.dataset;
     stage = "上传或解析 CSV 失败";
-    if (file) {
-      const form = new FormData(); form.append("file", file);
-      status.textContent = `${tr("正在上传 CSV")} · ${file.name} · ${(file.size/1048576).toFixed(2)} MiB`;
-      uploaded = await api("/api/datasets", {method:"POST", body:form, signal});
-    } else uploaded = await api("/api/demo", {method:"POST", signal});
+    if (file || demo) {
+      if (file) status.textContent = `${progress}${tr("正在上传 CSV")} · ${file.name} · ${(file.size/1048576).toFixed(2)} MiB`;
+      uploaded=await uploadCsvDataset(file,signal,{epoch:deviceSource ? null : uploadEpoch,
+        stageOnly:Boolean(deviceSource && canCommitCsv()),backupSource:restored?.backupSource,
+        keep:supportsArchiveWrites() ? state.dataset?.dataset_id : null});
+    }
+    signal.throwIfAborted();
+    if ((readConversation(activeConversation.id)?.file_epoch || 0)>uploadEpoch ||
+        savedValue(conversationPrefix+"deleted:"+activeConversation.id))
+      throw new Error("此 CSV 所属会话已删除或数据已清除，请重新选择。");
+    archived=Boolean(uploaded.archived_wave);
     activeConversation.file_epoch=uploadEpoch;
     state.deviceWaveSource=deviceSource;
-    state.dataset = uploaded; BuckDevices.rememberWave(null); state.mapping = null; state.summary = null; state.chart = null; state.zoom = null;
+    state.dataset = uploaded; BuckDevices.rememberWave(null,uploaded.archived_wave); state.mapping = null; state.summary = null; state.chart = null; state.zoom = null;
     $("chart-container").hidden=true; $("chart-empty").hidden=false;
     for (const id of ["stat-voltage","stat-current","stat-duration"]) ui($(id),"—");
     ui($("stat-points"),"正在读取并检查数据…");
     $("wave-subtitle").textContent=uploaded.filename;
     state.csvFile = null;
-    ui(status,"CSV 已接收，正在准备波形…");
+    ui(status,restored?.dataset ? "正在准备历史波形…" : "CSV 已接收，正在准备波形…");
     invalidateResult(); fillMappings(uploaded);
     if (confirmedMapping) {
       for (const [field,id] of Object.entries({time:"map-time",current:"map-current",voltage:"map-voltage",pwm:"map-pwm",time_unit:"time-unit",current_unit:"current-unit",voltage_unit:"voltage-unit"}))
@@ -624,16 +669,18 @@ async function importData(file = null, resolveFile = null, confirmedMapping = nu
     $("file-info").hidden = false; $("file-name").textContent = uploaded.filename;
     ui($("file-rows"), `${uploaded.rows.toLocaleString()} 行 · CSV 已读取`);
     ui($("chat-context"), `已关联：${uploaded.filename}`);
-    $("start-ms").value = file ? "" : "0"; $("end-ms").value = file ? "" : "0.8";
-    if (!file) { $("vin").value = "28"; $("frequency").value = "100"; }
+    $("start-ms").value = demo ? "0" : ""; $("end-ms").value = demo ? "0.8" : "";
+    if (demo) { $("vin").value = "28"; $("frequency").value = "100"; }
     stage = "保存 CSV 副本失败";
-    await waitForImport(archiveCurrentCsv(file, signal), signal);
+    if (restored?.dataset || (uploaded.archived_wave && archivePersistent)) csvWarning();
+    else await waitForImport(archiveCurrentCsv(file, signal), signal);
     stage = "CSV 已接收，波形检查失败";
     await applyMapping(true, signal);
-    $("mapping-details").open = Boolean(file);
-    if (!file) notice("已加载真实 PLECS Case16A 数据。已将辨识区间设为 0～0.8 ms，避开 1 ms 的负载突变。", true);
+    $("mapping-details").open = !demo;
+    if (demo) notice("已加载真实 PLECS Case16A 数据。已将辨识区间设为 0～0.8 ms，避开 1 ms 的负载突变。", true);
+    else if (archived && archivePersistent) notice("CSV 已归档并显示波形，请核对信号列与单位。",true);
     else notice("CSV 已自动加载并显示波形，请核对信号列与单位。", true);
-    return {dataset:uploaded};
+    return {dataset:uploaded,archived};
   } catch (error) {
     if (signal.aborted && signal.reason?.name==="AbortError")return;
     if (state.dataset && !state.mapping) {
@@ -642,7 +689,7 @@ async function importData(file = null, resolveFile = null, confirmedMapping = nu
     }
     const message = `${stage}\n${error.message}`;
     notice(message); ui($("job-status"), stage);
-    return {error:message};
+    return {error:message,archived,retryAfter:error.status===429 ? error.retryAfter : null};
   }
   finally {
     clearTimeout(timer);
@@ -659,8 +706,7 @@ async function applyMapping(justUploaded = false, signal = taskBatch.controller.
   const summary = await api("/api/analyze", {method:"POST", body:{dataset_id:state.dataset.dataset_id, mapping:selected}, signal});
   if (state.deviceWaveSource && BuckDevices.mapKey(selected)!==BuckDevices.mapKey(state.deviceWaveSource.mapping)) {
     // An explicit remapping becomes a new measurement in this conversation.
-    state.deviceWaveSource=null;
-    await archiveCurrentCsv(state.csvFile,signal);
+    await retainRemappedCsv(signal);
   }
   const preserveResult = state.result && Object.entries(selected).every(([key,value])=>state.mapping?.[key] === value);
   state.mapping = selected; state.summary = summary; state.chart = summary.chart; state.zoom = null;
@@ -838,7 +884,7 @@ async function watchJob(id) {
       }
       if (response.status === "complete") {
         let matches=false;
-        try { matches=BuckDevices.ownsRun(id) && resultMatchesCurrent(response.result); } catch { /* The user may have edited fields before recovery. */ }
+        try { matches=BuckDevices.ownsRun(id) && resultMatchesCurrent(response.result,{requireCurrentSolver:false}); } catch { /* The user may have edited fields before recovery. */ }
         if (!matches) {
           refreshExperiments=true;
           notice("原辨识任务已完成，结果将恢复到实验历史；当前配置已更改，可重新开始辨识。");
@@ -887,56 +933,6 @@ function resultReviewReasons(result) {
   if (pann.stop_reason==="time_budget") reasons.push({code:"pann_time_budget",completed_epochs:pann.completed_epochs,requested_epochs:pann.epochs});
   if ((result.method || result.options?.method)==="pann") reasons.push(...(pann.convergence?.reasons || [{code:"pann_insufficient_history"}]));
   return reasons;
-}
-function parameterComparison(r=state.result) {
-  const saved=state.truthComparison;
-  if (!r || !saved || saved.result_id!==state.resultId || saved.parameters?.L_H!==r.parameters.L_H || saved.parameters?.C_F!==r.parameters.C_F) return null;
-  const truth=saved.ground_truth;
-  if (![truth?.L_H,truth?.C_F].every(v=>Number.isFinite(v)&&v>0) || Number(state.truthDraft.l)/1e6!==truth.L_H || Number(state.truthDraft.c)/1e6!==truth.C_F) return null;
-  const errors={L:Math.abs(r.parameters.L_H/truth.L_H-1)*100,C:Math.abs(r.parameters.C_F/truth.C_F-1)*100};
-  if (!Object.values(errors).every(Number.isFinite))return null;
-  return {ground_truth:{...truth},relative_error_pct:errors,source:"user_provided"};
-}
-function parameterErrorNote() {
-  return parameterComparison() ? "已按用户提供的 L、C 真值计算相对误差；真值未独立核验，波形误差与参数误差分开评价。" : "未计算参数真值误差；请填写真实电感、电容并点击计算。波形误差不等于参数误差。";
-}
-function displayTruthComparison() {
-  if($("truth-l").value!==state.truthDraft.l)$("truth-l").value=state.truthDraft.l;
-  if($("truth-c").value!==state.truthDraft.c)$("truth-c").value=state.truthDraft.c;
-  const comparison=parameterComparison();
-  $("parameter-error-values").hidden=!comparison;
-  ui($("parameter-error-l"),comparison ? `${fmt(comparison.relative_error_pct.L,6)}%` : "—");
-  ui($("parameter-error-c"),comparison ? `${fmt(comparison.relative_error_pct.C,6)}%` : "—");
-  $("truth-error").hidden=!state.truthError;ui($("truth-error"),state.truthError);
-}
-function calculateParameterError({fromChat=false}={}) {
-  if (!state.result || (fromChat ? state.busy||state.syncBusy||state.job : historyLocked()))return;
-  const L_H=Number(state.truthDraft.l)/1e6,C_F=Number(state.truthDraft.c)/1e6;
-  state.truthComparison=null;state.truthError="";
-  if (![L_H,C_F].every(v=>Number.isFinite(v)&&v>0&&v<=1e30)) state.truthError="真实电感和真实电容必须是大于 0 的有限数值，请检查单位。";
-  else {
-    state.truthComparison={result_id:state.resultId,parameters:{L_H:state.result.parameters.L_H,C_F:state.result.parameters.C_F},ground_truth:{L_H,C_F}};
-    if (!parameterComparison()) {state.truthComparison=null;state.truthError="数值超出可计算范围，请检查真实值及单位。";}
-  }
-  captureExperiment({updateTruth:true});
-  displayResult({preserveZoom:true});controls();persistConversation();
-}
-function restoreTruthComparison(attachment) {
-  state.truthDraft={l:String(attachment.truthDraft?.l ?? ""),c:String(attachment.truthDraft?.c ?? "")};
-  state.truthComparison=attachment.truthComparison || null;state.truthError="";
-  const saved=readConversation(activeConversation.id)?.experiments?.find(run=>run.id===state.resultId);
-  if (saved) {
-    const truth=saved.ground_truth;
-    if (!truth) state.truthComparison=null;
-    else if (saved.result.parameters.L_H===state.result.parameters.L_H && saved.result.parameters.C_F===state.result.parameters.C_F) {
-      if (state.truthComparison?.ground_truth?.L_H!==truth.L_H || state.truthComparison?.ground_truth?.C_F!==truth.C_F) {
-        state.truthDraft={l:String(truth.L_H*1e6),c:String(truth.C_F*1e6)};
-      }
-      state.truthComparison={result_id:state.resultId,parameters:{L_H:state.result.parameters.L_H,C_F:state.result.parameters.C_F},
-        ground_truth:{L_H:truth.L_H,C_F:truth.C_F}};
-    }
-  }
-  if (!parameterComparison())state.truthComparison=null;
 }
 function resultAssessment(r) {
   const c=r.diagnostics?.pann?.convergence;
@@ -1093,35 +1089,39 @@ function resultQuality(r) {
   return r.quality==="需复核" || resultReviewReasons(r).length>0 ? "需复核" : r.quality;
 }
 function displayResult({preserveZoom=false}={}) {
+  const r = state.result, p = r.parameters;
+  state.chart = r.chart ?? state.summary?.chart ?? null;
+  if (!preserveZoom) state.zoom = null;
+  drawCharts();
   $("result-archive-note").hidden=!state.savedRun;
   if(state.savedRun)ui($("result-archive-note"),state.result.chart
-    ? "正在查看已保存实验。左侧设置与上方波形仍对应当前导入的数据。"
+    ? "上方显示所选实验的测量波形与模型预测。左侧保留当前设置。"
     : "正在查看已保存实验摘要，未包含完整波形和逐轮训练记录。左侧设置与上方波形仍对应当前导入的数据。");
   clearReportDownloads();
   displayTruthComparison();
-  const r = state.result, p = r.parameters;
   ui($("result-l"), fmt(p.L_H*1e6,5)); ui($("result-c"), fmt(p.C_F*1e6,5)); ui($("result-r"), fmt(p.R_ohm,5));
   const full = r.options?.mode==="FULL_STAGE";
   const list=$("full-stage-results");
   list.hidden=!full; list.replaceChildren();
   $("result-l").closest(".parameter-grid").hidden=full;
-  $("truth-comparison").hidden=full && (r.options.inductance_h===0 || r.options.capacitance_f===0);
   if(full){
     for(const [key,field,,label,unit,scale] of BuckCircuit.parts){
       const status=fullStageStatus(r,key,field);
       const cell=document.createElement("div"), name=document.createElement("span"), value=document.createElement("strong"), units=document.createElement("small");
-      name.textContent=tr(label)+" · "+tr(status);
+      name.append(BuckI18n.node(label)," · ",BuckI18n.node(status));
       value.textContent=status==="忽略"||status==="不可辨识"?"—":fmt(p[key]*scale,6);units.textContent=unit;
       cell.append(name,value,units);list.append(cell);
     }
     const load=document.createElement("div"),name=document.createElement("span"),value=document.createElement("strong"),unit=document.createElement("small");
-    name.textContent=tr("负载电阻 R · 固定");value.textContent=fmt(p.R_ohm,5);unit.textContent="Ω";
+    ui(name,"负载电阻 R · 固定");value.textContent=fmt(p.R_ohm,5);unit.textContent="Ω";
     load.append(name,value,unit);list.append(load);
   }
   $("result-parasitics").hidden = r.options?.mode !== "LC_RL_RC";
-  for(const [key,id,option,label] of [["rL_ohm","rl","inductor_resistance_ohm","电感绕组电阻 rL"],["rC_ohm","rc","capacitor_esr_ohm","电容 ESR rC"]]) {
-    ui($("result-"+id),fmt(p[key],6));
-    ui($("result-"+id+"-label"),label+" · "+(seriesResistanceEstimated(r,key,option) ? "估计" : r.options[option]===0 ? "忽略" : "固定"));
+  if (r.options?.mode==="LC_RL_RC") {
+    for(const {key,id,option,label} of truthParts.filter(({id})=>id==="rl" || id==="rc")) {
+      ui($("result-"+id),fmt(p[key],6));
+      ui($("result-"+id+"-label"),label+" · "+(seriesResistanceEstimated(r,key,option) ? "估计" : r.options[option]===0 ? "忽略" : "固定"));
+    }
   }
   ui($("r-label"), r.R_estimated ? "负载电阻 R · 估计" : "负载电阻 R · 固定");
   const quality=resultQuality(r);
@@ -1149,7 +1149,6 @@ function displayResult({preserveZoom=false}={}) {
   $("diagnostics").hidden = false;
   displayDiagnostics();
   $("ask-error").disabled = false; $("download-report").disabled = false;
-  state.chart = state.savedRun ? state.summary?.chart || null : r.chart; if (!preserveZoom) state.zoom = null; drawCharts();
 }
 function displayDiagnostics() {
   if (!state.result) return;
@@ -1902,7 +1901,39 @@ for (const [,,id] of BuckCircuit.parts) $("seed-" + id).oninput = () => {
   controls();
   persistConversation();
 };
-$("csv-file").onchange = event => { if(event.target.files[0]) void importData(event.target.files[0]); };
+async function importCsvFiles(input) {
+  // Snapshot the FileList before importData clears the picker. CSV parsing
+  // is serialized on the server and each file gets its own deadline.
+  const files=Array.from(input);
+  if (historyLocked() || !files.length) return;
+  if (files.length===1) return importData(files[0]);
+  const batch=taskBatch, failures=[];
+  let archived=0;
+  for (const [index,file] of files.entries()) {
+    const progress=`${index+1}/${files.length} · `;
+    let result=await importData(file,null,null,null,progress);
+    if (batch!==taskBatch) return;
+    if (result?.retryAfter>0 && result.retryAfter<=61) {
+      state.busy=true;controls();
+      const status=$("csv-import-status");
+      status.hidden=false;
+      status.textContent=progress+tr("服务器限流，稍后自动继续上传。");
+      try {
+        await waitForImport(pause(result.retryAfter*1000),batch.controller.signal);
+      } catch {return;}
+      if (batch!==taskBatch) return;
+      state.busy=false;
+      result=await importData(file,null,null,null,progress);
+    }
+    if (batch!==taskBatch) return;
+    if (result?.archived) archived++;
+    if (!result?.dataset) failures.push(file.name+" · "+(result?.error || tr("读取 CSV 失败")));
+  }
+  const summary=(canArchiveUpload() ? tr("服务器已写入")+` ${archived}/${files.length} · ` : "")+
+    tr("已完成波形检查")+` ${files.length-failures.length}/${files.length}`;
+  notice([summary,...failures].join("\n"),!failures.length);
+}
+$("csv-file").onchange = event => { void importCsvFiles(event.target.files); };
 $("close-notice").onclick = () => notice();
 $("load-demo").onclick = $("empty-demo").onclick = () => void importData();
 $("toggle-result-library").onclick=toggleResultLibrary;
@@ -1910,7 +1941,7 @@ document.addEventListener("buck-language-change",renderResultLibrary);
 $("toggle-csv-library").onclick = () => void toggleCsvLibrary();
 $("dropzone").ondragover = event => {event.preventDefault();$("dropzone").classList.add("dragover");};
 $("dropzone").ondragleave = () => $("dropzone").classList.remove("dragover");
-$("dropzone").ondrop = event => {event.preventDefault();$("dropzone").classList.remove("dragover");if(event.dataTransfer.files[0])void importData(event.dataTransfer.files[0]);};
+$("dropzone").ondrop = event => {event.preventDefault();$("dropzone").classList.remove("dragover");void importCsvFiles(event.dataTransfer.files);};
 $("apply-mapping").onclick = async()=>{
   const batch=taskBatch;
   state.busy=true; controls();
@@ -1947,8 +1978,10 @@ document.addEventListener("buck-circuit-change",()=>{
 });
 $("identify").onclick=()=>void startFit();
 $("calculate-parameter-error").onclick=calculateParameterError;
-for (const [id,key] of [["truth-l","l"],["truth-c","c"]]) $(id).oninput=()=>{
-  state.truthDraft[key]=$(id).value;state.truthComparison=null;state.truthError="";
+displayTruthComparison();
+$("truth-fields").oninput=({target})=>{
+  if (!target.dataset.truth) return;
+  state.truthDraft[target.dataset.truth]=target.validity.badInput ? "invalid" : target.value;state.truthComparison=null;state.truthError="";
   captureExperiment({updateTruth:true});
   if(state.result)displayResult({preserveZoom:true});else displayTruthComparison();
   persistConversation();
@@ -2007,20 +2040,43 @@ $("new-chat").onclick=()=>void newConversation();$("download-report").onclick=do
 $("delete-chat").onclick=()=>void deleteConversation();
 $("clear-data").onclick=async()=>{
   if (historyLocked() || !state.dataset) return;
+  const batch=taskBatch, scope=csvScope();
+  const current=()=>batch===taskBatch && activeConversation && scope===csvScope();
   state.busy=true; controls();
   try {
     try { await api(`/api/datasets/${state.dataset.dataset_id}`,{method:"DELETE"}); }
     catch(error) { if(error.status!==404) throw error; }
+    if (!current()) return;
     // Legacy, single-workspace conversations clear their file generation. A
     // multi-device conversation shares one generation across workspaces.
     // Detach the active view there so clearing A cannot erase B's archive.
-    if (!activeConversation.device_catalog?.names?.length) {
-      await window.BuckAttachments.remove(csvScope());
-      activeConversation.file_epoch=Math.max(Date.now(),(activeConversation.file_epoch || 0)+1);
+    const latest=readConversation(activeConversation.id);
+    const epoch=activeConversation.file_epoch || 0;
+    const clearFiles=latest && (latest.file_epoch || 0)===epoch &&
+      !activeConversation.device_catalog?.names?.length && !latest.device_catalog?.names?.length;
+    if (clearFiles) {
+      let next=Math.max(Date.now(),epoch+1);
+      if (supportsArchiveWrites()) {
+        // Do not publish a new local generation until the server has checked
+        // concurrent device uploads and committed the conditional clear.
+        const body={...wireRecord(latest),attachment:null,file_epoch:next,
+          meta_updated:Math.max(Date.now(),(latest.meta_updated || 0)+1)};
+        const reply=await archiveRequest(`/conversations/${latest.id}?verify=false&clear_from=${epoch}`,
+          {method:"POST",body});
+        if (!current()) return;
+        if (reply.deleted) throw new Error("此 CSV 所属会话已删除或数据已清除，请重新选择。");
+        next=reply.record.file_epoch;
+        saveMergedRecord(reply.record);
+      }
+      if (next>epoch) {
+        activeConversation.file_epoch=next;
+        await window.BuckAttachments.remove(scope,next);
+        if (!current()) return;
+      }
     }
     resetExperiment(); persistConversation();
-  }catch(error){notice(error.message);}
-  finally {state.busy=false;controls();}
+  }catch(error){if(current())notice(error.message);}
+  finally {if(current()){state.busy=false;controls();}}
 };
 $("open-settings").onclick=async()=>{$("api-url").value=base;$("access-token").value=accessToken;$("sync-code").value=archiveKey;$("plecs-executable").value='';ui($("settings-status"), "");$("settings-dialog").showModal();
   $("plecs-model-directory").value='';

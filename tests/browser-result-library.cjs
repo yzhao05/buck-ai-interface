@@ -10,7 +10,7 @@ const {chromium}=require('../.tmp/browser/node_modules/playwright-core');
  const ready=()=>page.waitForFunction(()=>state.connected&&activeConversation&&!historyLocked()&&!archiveRunning);
  const choose=async id=>{await page.locator('#toggle-result-library').click();await page.locator(`[data-result-id="${id}"]`).click();await ready();};
  try{
-  await page.goto('http://127.0.0.1:8001');await ready();
+  await page.goto(process.env.TEST_BASE_URL || 'http://127.0.0.1:8001');await ready();
   await page.locator('#load-demo').click();await ready();await page.locator('#enter-identification').click();
   await page.locator('#toggle-result-library').click();assert.match(await page.locator('#result-library-status').innerText(),/暂无/);await page.keyboard.press('Escape');
   await page.locator('#fit-method').selectOption('weighted_integral');await page.locator('#fit-mode').selectOption('LCR');
@@ -26,6 +26,10 @@ const {chromium}=require('../.tmp/browser/node_modules/playwright-core');
   const filename=await page.locator(`[data-result-id="${first.id}"] strong`).innerText();assert(filename.endsWith('.json'));
   await page.keyboard.press('ArrowDown');assert.equal(await page.evaluate(()=>document.activeElement.dataset.resultId),first.id);
   await page.keyboard.press('Enter');await ready();
+  assert(await page.locator('#prediction-legend').isVisible());
+  for (const id of ['current-chart','voltage-chart']) {
+    assert(await page.locator('#'+id+' path[stroke-dasharray]').isVisible());
+  }
   assert.deepEqual(await page.evaluate(()=>state.result.parameters),first.p);assert.equal(await page.locator('#vin').inputValue(),'31');
   assert.equal(await page.locator('#fit-mode').inputValue(),'LC');assert.deepEqual(await page.evaluate(()=>parameterComparison()),first.truth);
   await page.locator('#ask-error').click();await page.locator('#analyze-here').click();await ready();
@@ -46,6 +50,7 @@ const {chromium}=require('../.tmp/browser/node_modules/playwright-core');
   assert.equal(await page.evaluate(()=>state.dataset.filename),'another-experiment.csv');
   assert.notEqual(await page.evaluate(()=>analysisDescriptor().filename),'another-experiment.csv');
   assert(await page.evaluate(()=>JSON.stringify(state.chart)===JSON.stringify(state.summary.chart)));
+  assert(await page.locator('#prediction-legend').isHidden());
   await page.reload();await ready();await page.waitForFunction(id=>state.savedRun?.id===id,first.id);
   assert.equal(await page.locator('#vin').inputValue(),'31');assert.deepEqual(await page.evaluate(()=>state.result.parameters),first.p);
   const list=await page.locator('.result-library-item').evaluateAll(items=>items.map(el=>({id:el.dataset.resultId,name:el.querySelector('strong').textContent})));
@@ -79,6 +84,19 @@ const {chromium}=require('../.tmp/browser/node_modules/playwright-core');
   assert.deepEqual(await page.evaluate(()=>state.result.parameters),first.p);assert.equal(await page.evaluate(()=>state.dataset),null);
   assert.equal(chats.at(-1).saved_result.id,await page.evaluate(()=>state.resultId));assert.equal(fits,2);
   assert.equal(await page.locator('#result-library-list button').count(),1,'Only the new conversation snapshot is listed');
+  // A truth edit on a legacy result must not reassign it to a different CSV.
+  const savedSource=await page.evaluate(()=>{
+    const selected=activeConversation.experiments.find(r=>r.id===state.resultId);
+    const expected=selected.dataset;
+    const unrelated={filename:"unrelated.csv",sha256:"a".repeat(64)};
+    state.savedRun={id:"previous",dataset:unrelated};
+    state.dataset=unrelated;
+    state.result={...state.result,filename:undefined,file_sha256:undefined};
+    captureExperiment({updateTruth:true});
+    return {expected,actual:activeConversation.experiments.find(r=>r.id===state.resultId).dataset};
+  });
+  assert(savedSource.expected.sha256);
+  assert.deepEqual(savedSource.actual,savedSource.expected);
   assert(!await page.locator('.message.assistant').last().innerText().then(t=>t.includes('请求未完成')));
   assert.deepEqual(errors,[]);
   console.log('PASS: current-conversation results, newest-first names, keyboard, selection/truth, left drafts, snapshot analysis, expired cache/reload, PDF+JSON, bilingual/mobile, new-conversation analysis, no refit');

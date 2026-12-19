@@ -46,13 +46,14 @@ window.BuckDevices = (() => {
       change({jobs:{[id]:device}});
     }
   }
-  function rememberWave(mapping=state.mapping) {
+  function rememberWave(mapping=state.mapping, archivedWave=null) {
     const d=state.dataset,m=mapping;
     if (!d || !activeConversation || state.deviceWaveSource) return;
     const epoch=activeConversation.file_epoch || 0;
     const data={device:selected(),sha256:d.sha256,filename:d.filename,mapping:m ? {...m} : null,epoch};
     const existing=(catalog(activeConversation).waves || []).find(w=>w.epoch===epoch && waveKey(w)===waveKey(data));
-    if (!existing) change({waves:[{...data,id:crypto.randomUUID(),created:restoring?.created || Date.now()}]});
+    if (!existing) change({waves:[{...data,id:archivedWave?.id || crypto.randomUUID(),
+      created:archivedWave?.created ?? restoring?.created ?? Date.now()}]});
   }
   function recordsFor(record) {
     const c=catalog(record), epoch=record.file_epoch || 0;
@@ -223,7 +224,7 @@ window.BuckDevices = (() => {
     try {
       const source=wave.conversationId!==activeConversation.id ? {conversationId:wave.conversationId,epoch:wave.epoch,
         sha256:wave.sha256,filename:wave.filename,mapping:wave.mapping} : null;
-      const outcome=await importData(null, signal=>historicalCsvFile({...wave,prefix:conversationPrefix,scope:current().scope},signal),wave.mapping,source);
+      const outcome=await importData(null,{...wave,prefix:conversationPrefix,scope:current().scope},wave.mapping,source);
       if (!outcome?.dataset) return;
       const run=listRuns().find(item=>item.conversationId===activeConversation?.id &&
         item.dataset.sha256===wave.sha256 && mapKey(item.result.mapping)===mapKey(wave.mapping));

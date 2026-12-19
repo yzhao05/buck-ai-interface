@@ -7,12 +7,12 @@ const assert=require('node:assert/strict'), fs=require('node:fs');
  page.on('pageerror',e=>errors.push(e.message));page.on('request',r=>{if(r.url().endsWith('/api/identify'))fits++;});
  const ready=()=>page.waitForFunction(()=>state.connected && activeConversation && !historyLocked());
  try {
-  await page.goto('http://127.0.0.1:8001');await ready();
+  await page.goto(process.env.BUCK_TEST_URL || 'http://127.0.0.1:8001');await ready();
   assert(await page.locator('#calculate-parameter-error').isDisabled());
   await page.locator('#load-demo').click();await page.waitForFunction(()=>state.mapping&&!historyLocked());
   await page.locator('#enter-identification').click();await page.locator('#fit-method').selectOption('weighted_integral');
   await page.locator('#identify').click();await page.locator('#identify-complete-hint').waitFor();await ready();
-  assert.match(await page.locator('.parameter-grid').innerText(),/预测电感 L/);
+  assert.match(await page.locator('.parameter-grid:visible').innerText(),/预测电感 L/);
   const predicted=await page.evaluate(()=>({...state.result.parameters}));
   await page.locator('#view-tail').click();
   const zoom=await page.evaluate(()=>state.zoom);
@@ -37,15 +37,29 @@ const assert=require('node:assert/strict'), fs=require('node:fs');
    await page.locator('#analyze-here').click();
    const request=await pending;
    await page.waitForFunction(()=>!state.chatBusy);
-   return request.postDataJSON();
+   const body=request.postDataJSON();
+   assert.equal(body.current_result_analysis,true);
+   assert.equal(body.saved_result.id,await page.evaluate(()=>state.resultId));
+   assert.deepEqual(body.saved_result.result.parameters,predicted);
+   assert.deepEqual(body.saved_result.ground_truth,body.ground_truth || null);
+   const error=await page.evaluate(()=>activeConversation.messages.at(-1).response?.error_code);
+   const answer=await page.locator('.message.assistant').last().innerText();
+   if (error==='missing_api_key') {
+    assert.match(answer,/DEEPSEEK_API_KEY/);
+   } else {
+    assert(!error,error);
+    if (body.ground_truth) {
+     assert.match(answer,/真实电感 60 μH/);
+     assert.match(answer,/电感相对误差/);
+     assert(!/未提供/.test(answer));
+    } else assert.match(answer,/未计算参数相对误差/);
+   }
+   return body;
   };
   const chatBody=await ask();
   assert.deepEqual(chatBody.ground_truth,{result_id:await page.evaluate(()=>state.resultId),...comparison.ground_truth});
-  assert.match(await page.locator('.message.assistant').last().innerText(),/真实电感 60 μH/);
-  assert.match(await page.locator('.message.assistant').last().innerText(),/电感相对误差/);
-  assert(!/未提供/.test(await page.locator('.message.assistant').last().innerText()));
   await page.locator('#language-toggle').click();
-  assert.match(await page.locator('.parameter-grid').innerText(),/Predicted inductance L/);
+  assert.match(await page.locator('.parameter-grid:visible').innerText(),/Predicted inductance L/);
   assert(!/[\u3400-\u9fff]/.test(await page.locator('#truth-comparison').innerText()));
   await page.reload();await ready();await page.waitForFunction(()=>state.result);
   assert.equal(await page.locator('#truth-l').inputValue(),'60');assert.equal(await page.locator('#truth-c').inputValue(),'500');
@@ -63,7 +77,6 @@ const assert=require('node:assert/strict'), fs=require('node:fs');
   assert.match(await page.locator('#accuracy-assessment').innerText(),/Unverified/);
   assert(await page.locator('#report-downloads').isHidden());
   assert.equal((await ask()).ground_truth,undefined,'Editing truth without recalculating must not send the old comparison');
-  assert.match(await page.locator('.message.assistant').last().innerText(),/未计算参数相对误差/);
   await calculate();await page.setViewportSize({width:390,height:844});
   await page.locator('#language-toggle').click();await page.locator('#truth-comparison').scrollIntoViewIfNeeded();
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));

@@ -32,6 +32,50 @@ def test_invalid_ground_truth_is_rejected(snapshot, truth):
         ReportRequest.model_validate(snapshot)
 
 
+def test_full_stage_report_compares_only_supplied_estimates(snapshot):
+    snapshot['language'] = 'en'
+    result = snapshot['result']
+    result['options'].update(mode='FULL_STAGE', inductance_h=60e-6, winding_capacitance_f=0)
+    result['parameters'].update(rL_ohm=.22, rC_ohm=.12, Cw_F=0, Ron_ohm=.05, ESL_H=22e-9)
+    result['diagnostics'] = {'weak_parameters':['ESL_H']}
+    result['parameter_comparison'] = {'ground_truth':{'L_H':60e-6, 'Cw_F':30e-12, 'rL_ohm':0, 'ESL_H':20e-9}}
+    report = ReportRequest.model_validate(snapshot)
+    assert report.result.parameter_errors() == {'rL':None, 'ESL':pytest.approx(10)}
+    text = ' '.join(p.extract_text() for p in PdfReader(BytesIO(build_pdf(report))).pages)
+    assert '20 nH / 10%' in text and 'Undefined for zero reference' in text
+    assert '22 nH / Weakly identifiable' in text
+
+
+def test_full_stage_pdf_and_comparison_agree_for_legacy_branches(snapshot):
+    snapshot["language"] = "en"
+    result = snapshot["result"]
+    result["options"].update(mode="FULL_STAGE", capacitance_f=0)
+    result["parameters"].update(C_F=0, rL_ohm=.22, rC_ohm=.13, Cw_F=42e-12, ESL_H=4e-8, Ron_ohm=.08)
+    # Older snapshots can retain numeric placeholders and omit unobservable_parameters.
+    result["diagnostics"] = {"parameter_status": {"rL_ohm": "fixed", "Ron_ohm": "ignored"}}
+    result["parameter_comparison"] = {"ground_truth": {
+        "Cw_F": 40e-12, "rL_ohm": .2, "rC_ohm": .1, "ESL_H": 2e-8, "Ron_ohm": .07}}
+    report = ReportRequest.model_validate(snapshot)
+    assert report.result.parameter_errors() == {"Cw": pytest.approx(5)}
+    text = " ".join(" ".join(p.extract_text().split()) for p in PdfReader(BytesIO(build_pdf(report))).pages)
+    assert "L 60 µH / Estimated" in text and "Cw 42 pF / Estimated" in text
+    assert "rL 0.22 Ω / Fixed" in text and "Ron — / Omitted" in text
+    assert "rC — / Unobservable" in text and "ESL — / Unobservable" in text
+
+
+def test_joint_pdf_uses_saved_resistance_status(snapshot):
+    snapshot["language"] = "en"
+    result = snapshot["result"]
+    result["options"].update(mode="LC_RL_RC", capacitor_esr_ohm=0)
+    result["parameters"].update(rL_ohm=.22, rC_ohm=.13)
+    result["diagnostics"] = {"parasitics": {"estimated": {"rL_ohm": False}}}
+    result["parameter_comparison"] = {"ground_truth": {"rL_ohm": .2, "rC_ohm": .1}}
+    report = ReportRequest.model_validate(snapshot)
+    assert report.result.parameter_errors() == {"rC": pytest.approx(30)}
+    text = " ".join(" ".join(p.extract_text().split()) for p in PdfReader(BytesIO(build_pdf(report))).pages)
+    assert "rL 0.22 Ω / Fixed" in text and "rC 0.13 Ω / Estimated" in text
+
+
 @pytest.mark.parametrize('language,expected', [('zh','不适用'),('en','Not applicable')])
 def test_no_smoothing_report_has_no_active_filter_window(snapshot, language, expected):
     snapshot['language']=language

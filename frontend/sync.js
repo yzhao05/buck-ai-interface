@@ -143,25 +143,69 @@ async function removeLocalArchive(id) {
   localStorage.removeItem(conversationPrefix+"sync:"+id);
   archiveReceipts.delete(conversationPrefix+"sync:"+id);
 }
+function missingCsvInMemory(id,epoch,hashes) {
+  const sha=state.dataset?.sha256;
+  return Boolean(serverArchiveOnly() && sha && hashes?.includes(sha) && currentCsvBlob(id,epoch,sha));
+}
 async function reconcileFiles(record, remoteFiles, {verify=false,receipt={},progress=()=>{}}={}) {
-  const scope=conversationPrefix+record.id, epoch=record.file_epoch || 0;
-  const current=()=>!savedValue(conversationPrefix+"deleted:"+record.id) && (readConversation(record.id)?.file_epoch || 0)===epoch;
+  const batch=taskBatch, prefix=conversationPrefix, scope=prefix+record.id, epoch=record.file_epoch || 0;
+  const current=()=>{
+    const latest=batch===taskBatch && prefix===conversationPrefix && readConversation(record.id);
+    return latest && (latest.file_epoch || 0)===epoch;
+  };
   if (!current()) return {stale:true};
   await BuckAttachments.remove(scope,epoch);
-  const local=new Map((await BuckAttachments.list(scope)).map(file=>[file.sha256,file]));
+  const local=new Map((await BuckAttachments.list(scope)).filter(file=>(file.epoch || 0)===epoch).map(file=>[file.sha256,file]));
   const remote=new Map(remoteFiles.map(file=>[file.sha256,file]));
   const wanted=new Set([...local.keys(),...remote.keys()]);
-  const attached=record.attachment?.dataset?.sha256;
-  if (attached && !record.attachment.deviceSource) wanted.add(attached);
-  let missing=false;
+  const attachment=record.attachment;
+  const attached=attachment && !attachment.deviceSource && (attachment.csvEpoch || 0)===epoch ? attachment.dataset : null;
+  if (attached?.sha256) wanted.add(attached.sha256);
+  const missingHashes=[];
+  // Missing historical waves normally have no bytes to reconcile. The editor
+  // may still hold one if a background merge changed the current attachment.
+  for (const wave of record.device_catalog?.waves || []) {
+    if ((wave.epoch || 0)!==epoch || !wave.sha256 || wanted.has(wave.sha256)) continue;
+    if (serverArchiveOnly() && currentCsvBlob(record.id,epoch,wave.sha256)) wanted.add(wave.sha256);
+    else missingHashes.push(wave.sha256);
+  }
   const verifiedFiles={};
   for (const sha of wanted) {
     if (!current()) return {stale:true};
-    const own=local.get(sha), other=remote.get(sha);
+    let own=local.get(sha);
+    const other=remote.get(sha);
     progress(verify ? "校验 CSV" : "核对文件版本",own?.filename || other?.filename || sha.slice(0,12));
-    const valid=own && ((!verify && receipt.verifiedFiles?.[sha]===archiveFileVersion(own)) || await csvDigest(own.blob)===sha);
+    let valid=own && ((!verify && receipt.verifiedFiles?.[sha]===archiveFileVersion(own)) || await csvDigest(own.blob)===sha);
+    if (serverArchiveOnly() && !valid && !other?.valid) {
+      // A failed staging operation may have left the only copy in the editor.
+      // Older clients also kept the original bytes in the server dataset cache.
+      let blob=currentCsvBlob(record.id,epoch,sha);
+      let filename=blob && state.dataset.filename;
+      if (blob && await csvDigest(blob)!==sha) blob=null;
+      if (!blob && sha===attached?.sha256 && /^[a-zA-Z0-9_-]+$/.test(attached.dataset_id || "")) {
+        try {
+          blob=await api(`/api/datasets/${attached.dataset_id}/csv`,{owner:record.id,asBlob:true,timeout:CSV_TIMEOUT_MS});
+          if (await csvDigest(blob)!==sha) blob=null;
+          filename=attached.filename;
+        } catch (error) {
+          if (error.status!==404) throw error;
+        }
+        const latest=readConversation(record.id)?.attachment;
+        if (latest?.deviceSource || latest?.dataset?.dataset_id!==attached.dataset_id || latest.dataset.sha256!==sha)
+          return {stale:true};
+      }
+      if (!current()) return {stale:true};
+      if (blob) {
+        archiveUncommitted.add(record.id);
+        own=await BuckAttachments.save(scope,sha,filename || "waveform.csv",blob,epoch);
+        if (!own) return {stale:true};
+        local.set(sha,own);
+        valid=true;
+      }
+    }
     if (valid) verifiedFiles[sha]=archiveFileVersion(own);
     if (valid && !other?.valid) {
+      if (!current()) return {stale:true};
       progress("上传 CSV",own.filename);
       const form=new FormData();form.append("file",own.blob,own.filename);
       const ack=await archiveRequest(`/conversations/${record.id}/files/${sha}?epoch=${epoch}`,{method:"POST",body:form,timeout:CSV_TIMEOUT_MS});
@@ -177,9 +221,9 @@ async function reconcileFiles(record, remoteFiles, {verify=false,receipt={},prog
       const saved=await BuckAttachments.save(scope,sha,other.filename,blob,epoch);
       if (!saved) return {stale:true};
       local.set(sha,saved);verifiedFiles[sha]=archiveFileVersion(saved);
-    } else if (!valid) missing=true;
+    } else if (!valid) missingHashes.push(sha);
   }
-  return {missing,files:archiveFileStamp([...local.values()]),verifiedFiles};
+  return {missing:missingHashes.length>0,missingHashes,files:archiveFileStamp([...local.values()]),verifiedFiles};
 }
 async function synchronizeArchive({preferRemote=false,background=false,currentFirst=false,verify=false}={}) {
   const syncTask=taskBatch;
@@ -223,7 +267,20 @@ async function synchronizeArchive({preferRemote=false,background=false,currentFi
       matchesArchiveBootstrap(readConversation(previousId));
     if (blankBootstrap) ids.delete(previousId);
     const continuing=background && !verify && !preferRemote && archiveBatchTail;
-    const pendingIds=continuing ? [...archiveBatchTail].filter(id=>ids.has(id)) : [...ids];
+    const pendingIds=[];
+    for (const id of ids) {
+      if (continuing && !continuing.has(id)) {
+        // Preserve failures from earlier batches in this vault. If another tab
+        // repaired, cleared or deleted a file, reconcile its new revision instead.
+        const receipt=archiveReceipt(id), item=remoteIds.get(id);
+        if (!receipt.missing) continue;
+        if (item && !item.deleted && item.revision===receipt.remote && !savedValue(conversationPrefix+"deleted:"+id)) {
+          missing=true;
+          continue;
+        }
+      }
+      pendingIds.push(id);
+    }
     archiveBatchTail=null;
     const ordered=pendingIds.sort((a,b)=>Number(b===preferred)-Number(a===preferred) || (remoteIds.get(b)?.updated || 0)-(remoteIds.get(a)?.updated || 0));
     let done=0, visited=0, foregroundHandled=false;
@@ -267,15 +324,19 @@ async function synchronizeArchive({preferRemote=false,background=false,currentFi
       const localFiles=await BuckAttachments.list(conversationPrefix+id);
       const audit=verify || Boolean(receipt.checkedAt && Date.now()-receipt.checkedAt>=archiveAuditInterval);
       const legacy=serverArchiveOnly() ? legacyRecordKeys(conversationPrefix+id).map(k=>[k,localStorage.getItem(k)]) : [];
-      if (!legacy.length && !legacyPlan && !(serverArchiveOnly() && localFiles.length) && !audit && (!receipt.missing || Date.now()-receipt.attemptedAt<30000) && remoteVersion && receipt.remote===remoteVersion && receipt.local===localHash && receipt.files===archiveFileStamp(localFiles)) {
+      // Receipts from older builds only checked the currently attached CSV.
+      const checkedWaves=receipt.checkedWaves || !wire?.device_catalog?.waves?.length;
+      const retryMissing=receipt.missing && (!receipt.missingHashes || Date.now()-receipt.attemptedAt>=30000 ||
+        missingCsvInMemory(id,wire?.file_epoch,receipt.missingHashes));
+      if (checkedWaves && !legacy.length && !legacyPlan && !(serverArchiveOnly() && localFiles.length) && !audit && !retryMissing && remoteVersion && receipt.remote===remoteVersion && receipt.local===localHash && receipt.files===archiveFileStamp(localFiles)) {
         missing=receipt.missing || missing;
-        if(!receipt.missing && archivePersistent && serverArchiveOnly() && archiveCanonical(wireRecord(readConversation(id)))===localText)
+        if(archivePersistent && serverArchiveOnly() && archiveCanonical(wireRecord(readConversation(id)))===localText)
           archiveUncommitted.delete(id);
         continue;
       }
       done++;
       archiveProgress(visited,ordered.length,"合并会话",id.slice(0,8));
-      const query=`?verify=${audit || (serverArchiveOnly() && localFiles.length>0)}`;
+      const query=`?verify=${audit || !!receipt.missing || (serverArchiveOnly() && localFiles.length>0)}`;
       const merged=local
         ? receipt.local===localHash && remoteVersion
           ? await archiveRequest(`/conversations/${id}${query}`)
@@ -292,7 +353,15 @@ async function synchronizeArchive({preferRemote=false,background=false,currentFi
       if (dirty) archiveAgain=true;
       // A newer local Clear CSV must not restore files from the older response generation.
       if (pauseForActiveTask()) return;
-      const files=await reconcileFiles(saved,(saved.file_epoch || 0)===(merged.record.file_epoch || 0) ? merged.files : [],
+      if ((saved.file_epoch || 0)!==(merged.record.file_epoch || 0)) {
+        // The next pass must send the newer generation, even if a receipt
+        // predates a server restore and still matches the local snapshot.
+        archiveReceipts.set(conversationPrefix+"sync:"+id,{});
+        editedDuringArchive.add(id);
+        archiveAgain=true;
+        continue;
+      }
+      const files=await reconcileFiles(saved,merged.files,
         {verify:audit,receipt,progress:(stage,label)=>archiveProgress(visited,ordered.length,stage,label)});
       missing=files.missing || missing;
       if (files.stale) {archiveAgain=true;continue;}
@@ -301,10 +370,17 @@ async function synchronizeArchive({preferRemote=false,background=false,currentFi
       if (serverArchiveOnly() && !confirmed && !dirty) retained=true;
       if (!dirty && (!serverArchiveOnly() || confirmed)) {
         const checkpoint={remote:merged.revision,local:await csvDigest(new Blob([savedWire])),files:files.files,
-          verifiedFiles:files.verifiedFiles,missing:files.missing,attemptedAt:Date.now(),checkedAt:audit || !receipt.checkedAt ? Date.now() : receipt.checkedAt};
+          verifiedFiles:files.verifiedFiles,checkedWaves:true,missing:files.missing,missingHashes:files.missingHashes,
+          attemptedAt:Date.now(),checkedAt:audit || !receipt.checkedAt ? Date.now() : receipt.checkedAt};
         archiveReceipts.set(conversationPrefix+"sync:"+id,checkpoint);
-        if (serverArchiveOnly() && confirmed && archivePersistent && !files.missing && archiveCanonical(wireRecord(readConversation(id)))===savedWire) {
-          archiveUncommitted.delete(id);
+        // A missing archive file is still reported, but cannot strand users in
+        // this vault once the metadata and every available local byte are safe.
+        const backedUp=serverArchiveOnly() && confirmed && archivePersistent &&
+          !(await BuckAttachments.list(conversationPrefix+id)).length &&
+          !missingCsvInMemory(id,saved.file_epoch || 0,files.missingHashes) &&
+          archiveCanonical(wireRecord(readConversation(id)))===savedWire;
+        if (backedUp) archiveUncommitted.delete(id);
+        if (backedUp && !files.missing) {
           const remoteMessages=new Map(remoteWire.messages.map(m=>[m.id,archiveCanonical(m)]));
           const remoteRuns=new Map(remoteWire.experiments.map(r=>[r.id,archiveCanonical(r)]));
           if (legacyPlan && remoteWire.fields["identification-plan-state"]===legacyPlan && sessionStorage.getItem(planKey)===legacyPlan)
@@ -349,7 +425,7 @@ async function synchronizeArchive({preferRemote=false,background=false,currentFi
     // A new audit requested during an ordinary sync belongs to the next pass.
     if (!deferred && verify) archiveVerifyPending=false;
     if (!deferred) archiveLastSuccess=Date.now();
-    syncStatus(retained ? "已同步，部分旧记录未能核对，仍保留在浏览器中。" : deferred ? "当前会话已处理，其余备份正在后台继续…" : missing ? "对话与实验记录已同步；部分 CSV 两端均无有效副本，请重新上传。" : archiveAgain ? "本轮同步完成，新修改将继续备份。" : archivePersistent ? "对话、实验记录和 CSV 已同步" : (serverArchiveOnly() ? "已写入服务器，但尚未确认持久存储。请检查服务器挂载。" : "已同步。后端尚未确认归档目录使用持久存储，重启后可能需要从浏览器恢复。"));
+    syncStatus(deferred ? "当前会话已处理，其余备份正在后台继续…" : missing ? "对话与实验记录已同步；部分 CSV 两端均无有效副本，请重新上传。" : retained ? "已同步，部分旧记录未能核对，仍保留在浏览器中。" : archiveAgain ? "本轮同步完成，新修改将继续备份。" : archivePersistent ? "对话、实验记录和 CSV 已同步" : (serverArchiveOnly() ? "已写入服务器，但尚未确认持久存储。请检查服务器挂载。" : "已同步。后端尚未确认归档目录使用持久存储，重启后可能需要从浏览器恢复。"));
   } catch(error) {
     if (syncTask!==taskBatch) return;
     failed=true;

@@ -1,6 +1,6 @@
 # Buck 工况 C 的器件故障实验
 
-这个实验在同一组非理想 Buck 参数下逐次注入电感、电容、MOSFET、驱动和续流二极管故障。共 15 个故障、1 个全健康对照和 1 个正常负载阶跃。在网页上诊断时，输入待测 CSV 和独立健康参考 CSV，两者都要映射时间、绕组电流、输出端电压和实际 T1 门极。
+这个实验在同一组非理想 Buck 参数下逐次注入电感、电容、MOSFET、驱动和续流二极管故障。17 个模型包括 F01–F13、C01 电容量突降、C02 电容 ESR 突增，以及 H00 健康状态和 T01 负载突增两个对照。C01、C02 是运行中突然改变参数的标定场景，和「参数退化监测」中的 M01、M02 分开记录。在网页上诊断时，输入待测 CSV 和独立健康参考 CSV，两者都要映射时间、绕组电流、输出端电压和实际 T1 门极。
 
 ## 用已有波形测试网页
 
@@ -10,13 +10,13 @@
 python -m gzip -d samples/healthy_C.csv.gz samples/Run_1a95006e7b.csv.gz samples/Run_1f7974f0ac.csv.gz
 ```
 
-将解压的 `Run_*.csv` 上传到 Buck 网页，将右栏切换到「波形与辨识结果对比」，在底部展开「器件故障检测」并选择 `healthy_C.csv` 作为参考。确认两份记录都将四列映射为 `time`（s）、`iL`（A）、`vo`（V）、`pwm`（0/1），然后点「对比波形并检测故障」。
+将解压的 `Run_*.csv` 上传到 Buck 网页，将右栏切换到「波形与辨识结果对比」，选择「突发故障诊断」，在底部展开「器件故障检测」并选择 `healthy_C.csv` 作为参考。确认两份记录都将四列映射为 `time`（s）、`iL`（A）、`vo`（V）、`pwm`（0/1），然后点「对比波形并检测故障」。
 
 | 记录 | 模型操作 | 原始 CSV SHA-256 |
 |---|---|---|
-| [healthy_C.csv.gz](samples/healthy_C.csv.gz) | 独立健康参考 | `cd0ad1a35023faaaf35c588bcb3e3eb1b53d15206efa1a63ee5d939baba5afab` |
-| [Run_1a95006e7b.csv.gz](samples/Run_1a95006e7b.csv.gz) | 403 µs 将 MOSFET 漏源两端经 0.05 Ω 旁路 | `4cefca33414bb34a02fa51c197c87898c39508ac0f8d0f27067aadbe7d9e900e` |
-| [Run_1f7974f0ac.csv.gz](samples/Run_1f7974f0ac.csv.gz) | 403 µs 将 MOSFET 主通道串入 100 kΩ，保留体二极管 | `46168945cba524209c90bab27d420c49a99f8d4e2d23d3978b55dee6295ef524` |
+| [healthy_C.csv.gz](samples/healthy_C.csv.gz) | H00 健康状态，独立健康参考 | `cd0ad1a35023faaaf35c588bcb3e3eb1b53d15206efa1a63ee5d939baba5afab` |
+| [Run_1a95006e7b.csv.gz](samples/Run_1a95006e7b.csv.gz) | F09 MOSFET 漏源短路，403 µs 将漏源两端经 0.05 Ω 旁路 | `4cefca33414bb34a02fa51c197c87898c39508ac0f8d0f27067aadbe7d9e900e` |
+| [Run_1f7974f0ac.csv.gz](samples/Run_1f7974f0ac.csv.gz) | F08 MOSFET 无法导通，403 µs 将主通道串入 100 kΩ，保留体二极管 | `46168945cba524209c90bab27d420c49a99f8d4e2d23d3978b55dee6295ef524` |
 
 ## 打开或重新生成 17 个 PLECS 模型
 
@@ -43,7 +43,7 @@ python verify_blind.py report
 
 批处理生成一份独立参考，再为每个模型生成两份标定和两份盲测，共 69 份 CSV。每次原生仿真有 400,001 个采样点；导出保留固定的 100 ns 网格、启动、实际门极边沿和共同事件时间窗。索引记录各份 CSV 的模型、导出器、时刻设置及 SHA-256。再次运行会核对已有证据，配置或原始文件变化会报错。
 
-两组标定在 343 µs 和 463 µs 注入，早期 MOSFET 主通道开路改在 344 µs，以避开 343 µs 的原生求解器过零失败。两组盲测分别使用 403 µs 和 428 µs。预测使用当前后端随附的 [工况 C 特征库](../../backend/assets/buck_fault_signatures.json)，先对匿名文件推断，报告阶段才读取[答案表](case_key.json)对照。重新标定的候选库单独保存为 `calibration_library.json`，可与应用使用的库核对。结果写入本目录的 `实验结果.md`，包含逐项检测状态、起点和候选。
+两组标定在 343 µs 和 463 µs 注入，F08「MOSFET 无法导通」的早期标定改在 344 µs，以避开 343 µs 的原生求解器过零失败。两组盲测分别使用 403 µs 和 428 µs。预测使用当前后端随附的 [工况 C 特征库](../../backend/assets/buck_fault_signatures.json)，先对匿名文件推断，报告阶段才读取[答案表](case_key.json)对照。重新标定的候选库单独保存为 `calibration_library.json`，可与应用使用的库核对。结果写入本目录的 `实验结果.md`，包含逐项检测状态、起点和候选。
 
 ## 用 Chrome 复核 403 µs 组
 
@@ -60,4 +60,4 @@ python verify_blind.py report --browser-dir browser --require-browser
 
 原 PANN 的可选对照使用 `python check_existing.py <仓库根目录> <盲测CSV> <输出JSON>`，依赖项目的 PyTorch 环境。将各记录保存为 `legacy/Run_*.json` 后重新生成报告即可并列比较。
 
-这个验证覆盖工况 C 的单故障、无额外噪声仿真。开短路按有限阻抗实现。驱动丢失与栅源钳低等效可能产生相同的四列数据，网页会保留多个候选。
+这个验证覆盖工况 C 的单故障、无额外噪声仿真。开短路按有限阻抗实现。F12「MOSFET 驱动信号丢失」与 F13「MOSFET Vgs 过低」在本模型中产生相同的四列数据。F13 描述一种可能的现象，CSV 中的数字门极列无法给出实际栅源电压。网页会保留两个候选。

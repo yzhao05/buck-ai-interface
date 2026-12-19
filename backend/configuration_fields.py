@@ -18,7 +18,7 @@ def validate_structure(request, proposal, changes):
     for path, value in leaves({'changes': changes, **extras}, ''):
         if path == 'changes.circuit_fit_initial' or path.startswith('changes.circuit_fit_initial.'):
             continue  # The typed seed patch allows both individual and whole-map clears.
-        if value is None and path not in ('changes.inductance_h', 'changes.winding_capacitance_f', 'changes.capacitance_f', 'changes.capacitor_esl_h', 'changes.switch_resistance_ohm', 'changes.start_s', 'changes.end_s', 'changes.inductor_resistance_ohm', 'changes.capacitor_esr_ohm', 'mapping.pwm', 'assets.circuit_id', 'analysis.reference_csv_id', 'analysis.truth_L_H', 'analysis.truth_C_F'):
+        if value is None and not path.startswith('analysis.truth_') and path not in ('changes.inductance_h', 'changes.winding_capacitance_f', 'changes.capacitance_f', 'changes.capacitor_esl_h', 'changes.switch_resistance_ohm', 'changes.start_s', 'changes.end_s', 'changes.inductor_resistance_ohm', 'changes.capacitor_esr_ohm', 'mapping.pwm', 'assets.circuit_id', 'analysis.reference_csv_id'):
             raise ValueError('Cannot clear field: ' + path)
     catalog = request.ui_context.catalog
     if extras['assets'].get('result_id') and (extras['assets'].get('csv_id') or extras['mapping'] or getattr(proposal,'start_after_apply',False) or getattr(proposal,'execute',False)):
@@ -96,11 +96,12 @@ duty_min/duty_max(0–1)、carrier_phase_at_t0(0–1)、initial_c2_V/initial_c3_
 未指定字段省略，包含嵌套 controller；start_s/end_s=null 仅表示用户明确要求清空时间边界。
 mapping 可局部修改 time/current/voltage/pwm 列名、time_unit(s/ms/us/ns)、current_unit(A/mA)、voltage_unit(V/mV)；pwm=null 清除 PWM 映射。
 assets.csv_id 加载目录中的 CSV，assets.circuit_id 切换已上传电路参考图(null恢复默认图)。
+ui_context.catalog 包括当前设备其他会话上传的 CSV。新会话未选中数据时，先核对目录。用户要求加载且匹配唯一时直接使用该 CSV 的 id，不要要求重复上传。目录查不到时请先核对设备工作区和同步状态。
 assets.result_id 选择当前会话已保存辨识结果供查看/分析，不修改实验输入配置，不能和切换CSV或列映射混用。
 两方法/四组执行计划不同时设置 analysis 或 assets.result_id；先辨识完成，再单独指定真值或参考。
 文件 id 来自 ui_context.catalog 或本次 search_local_csv 实际返回的候选；同名多份或不明确时 clarification，不能猜。
 换电路参考图不等于更换 CSV 或自动识别元件参数；需要这些变化则分别填写。
-analysis.truth_L_H/truth_C_F 设置真实L/C(SI单位，可null清空)，calculate_error=true 仅用户要求计算真值误差时；
+analysis 的 truth_L_H、truth_C_F、truth_rL_ohm、truth_Cw_F、truth_rC_ohm、truth_ESL_H、truth_Ron_ohm、truth_R_ohm 是所选结果的真值对照。使用 SI 单位，null 清空；非理想模型只设置该结果实际待辨识的项，可只填部分，寄生参数真值可为零。理想模型仍需同时填写 L 和 C 才能计算误差。calculate_error=true 仅用户要求计算时设置。
 analysis.reference_csv_id 从已上传CSV选择诊断干净参考(null清除)，reference_confirmed=true 只在用户明确确认同一实验同一工况时。
 controller_confirmed=true 仅用户明确确认实际接线与参数一致时；改电路/参数会使旧确认失效。
 ui_context.pending_start=true 表示上次明确请求启动但正在等电路确认；本次明确回答确认（包括“是的”）时可设置 controller_confirmed=true 并 start_after_apply=true，继续原任务。未有pending_start时“是的”不能授权启动。

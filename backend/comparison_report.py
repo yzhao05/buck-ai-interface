@@ -133,7 +133,7 @@ def build_comparison_pdf(body: ComparisonReport) -> bytes:
                          "Waveform and identification sources do not match on both sides; interpret these comparisons separately.")))
     story.append(p(t("对比结论","Comparison assessment"),heading))
     assessment=pair.assessment
-    story.append(p(t("人工选择","User selection")+" · "+(assessment.manual_label or assessment.manual or t("未选择","Unselected"))))
+    story.append(p(t("人工选择","User selection")+" · "+(assessment.manual_label or assessment.manual or t("尚未判定","Unassessed"))))
     if replay:
         story.append(p(t("A 为七参数模型参考，回放 B 的实际 PWM。初始输出电容电压为 12 V。",
                          "A is a seven-parameter model replay of B's measured PWM. Initial capacitor voltage is 12 V.")))
@@ -145,9 +145,20 @@ def build_comparison_pdf(body: ComparisonReport) -> bytes:
                        t("A 的健康状态未确认","Health of reference A is unconfirmed")))
     detection=assessment.diagnosis
     if detection:
-        label={"normal":t("与健康参考一致","Consistent with the healthy reference"),
-               "abnormal":t("检测到异常","Waveform anomaly detected"),
-               "inconclusive":t("证据不足","Inconclusive")}[detection.status]
+        if detection.knowledge_scope=="out_of_domain":
+            label=t("超出诊断范围","Outside Diagnostic Range")
+        elif detection.status=="normal":
+            label=t("未发现异常","No Abnormality Detected")
+        elif detection.status=="inconclusive":
+            label=t("数据不足，无法判断","Insufficient Data")
+        elif not detection.candidates:
+            label=t("检测到异常，原因待定","Abnormality Detected, Cause Unknown")
+        elif len(detection.candidates)>1:
+            label=t("存在多个可能原因","Multiple Possible Causes")
+        elif detection.interpretation=="operating_change":
+            label=t("符合工况变化","Consistent with an operating-condition change")
+        else:
+            label=t("存在器件故障候选","Possible component fault")
         story.append(p(t("波形检测","Waveform assessment")+" · "+label))
         if detection.event_time_s is not None:
             story.append(p(t("异常起点","Detected onset")+f" · {detection.event_time_s*1e6:.5g} µs"))

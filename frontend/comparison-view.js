@@ -14,9 +14,6 @@ document.addEventListener("DOMContentLoaded", () => {
   const statusLabels = {estimated:"估计", fixed:"固定", ignored:"忽略", weak:"弱可辨识", unobservable:"不可辨识", unavailable:"无数据", unknown:"状态未知"};
   const panel = get("comparison-panel");
   const isFault = () => panel.dataset.view === "fault";
-  const {capacitance_loss, capacitor_esr, output_load_step, unresolved, ...faultLabels} = BuckFault.candidates;
-  const maintenanceLabels = {inductance_loss:"电感性能衰退", capacitance_loss,
-    lc_loss:"电感与电容性能衰退", capacitor_esr};
   const methodNames = {circuit_fit:"开关电路波形拟合", pann:"PANN", weighted_integral:"抗噪加权积分", integral:"积分辨识"};
   let currentScope, catalogKey, loadVersion = 0, actionController = null;
   let ids = {}, waves = [], runs = [], loaded = [], loading = false, loadError = "", actionMessage = "";
@@ -29,16 +26,19 @@ document.addEventListener("DOMContentLoaded", () => {
 
   function manualOptions() {
     const select = input("conclusion"), saved = select.value;
-    select.replaceChildren(new Option(tr("未判定"), ""), new Option(tr("健康"), "healthy"));
-    function addOptions(labels, title) {
-      const group = title ? document.createElement("optgroup") : select;
-      if (title) { group.label = tr(title); select.append(group); }
-      for (const [key, value] of Object.entries(labels)) group.append(new Option(tr(value), key));
+    function option(id,key,name,change) {
+      const label=tr(name), item=new Option(label,key);
+      // Keep manual_label in the report free of menu IDs and parameter hints.
+      item.label=[id,label,change].filter(Boolean).join(" · ");
+      return item;
     }
-    if (isFault()) {
-      addOptions(faultLabels, "器件故障");
-      addOptions({output_load_step}, "工况变化");
-    } else addOptions(maintenanceLabels);
+    select.replaceChildren(new Option(tr("尚未判定"), ""),option("H00","healthy","健康状态"));
+    for (const [title,items] of isFault() ? BuckScenarios.faults : BuckScenarios.maintenance) {
+      const group=document.createElement("optgroup");
+      group.label=tr(title);
+      for (const item of items) group.append(option(...item));
+      select.append(group);
+    }
     select.add(new Option(tr("原因待定"), "unresolved"));
     select.value = saved;
   }
@@ -63,7 +63,17 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   const byTime = (a,b) => (b.created || 0) - (a.created || 0) || String(b.id).localeCompare(String(a.id));
-  const inventoryKey = (w,r) => JSON.stringify([w,r].map(rows=>rows.map(item=>[item.id,item.updated,item.created,item.filename])));
+  // A recovered archive may reuse an ID with a new file or signal mapping.
+  function runHash(run) {
+    const recorded=run?.result?.file_sha256, archived=run?.dataset?.sha256;
+    return recorded && archived && recorded!==archived ? "" : recorded || archived || "";
+  }
+  const sourceKey = row => row && [row.id, row.result ? runHash(row) : row.sha256,
+    BuckDevices.mapKey(row.result ? row.result.mapping : row.mapping)];
+  const inventoryKey = (w,r) => JSON.stringify([w,r].map(rows=>rows.map(item=>[
+    sourceKey(item),item.updated,item.created,item.filename || item.dataset?.filename])));
+  const waveSelection = () => JSON.stringify(["wave-a","wave-b"].map(name=>sourceKey(waves.find(w=>w.id===ids[name]))));
+  const runSelection = () => JSON.stringify(selectedRuns().map(sourceKey));
   function recordLabel(record, type) {
     const timestamp = record.created ? new Date(record.created).toLocaleString(BuckI18n.language === "en" ? "en-GB" : "zh-CN") : "";
     if (type === "wave") {
@@ -104,12 +114,10 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   function runUsesWave(run, wave) {
-    const hash=run?.result?.file_sha256 || run?.dataset?.sha256;
-    if (run?.dataset?.sha256 && run.dataset.sha256 !== hash) return false;
+    const hash=runHash(run);
     const mapping=run?.result?.mapping;
     return Boolean(wave && hash && hash===wave.sha256 && mapping &&
-      ["time","current","voltage","pwm","time_unit","current_unit","voltage_unit"].every(key =>
-        (mapping[key] ?? null) === (wave.mapping?.[key] ?? null)));
+      BuckDevices.mapKey(mapping)===BuckDevices.mapKey(wave.mapping));
   }
 
   function alignDefaultRuns() {
@@ -173,12 +181,13 @@ document.addEventListener("DOMContentLoaded", () => {
       nextRuns.some(run => runUsesWave(run,wave))).sort(byTime);
     const key = inventoryKey(nextWaves,nextRuns);
     if (key === catalogKey) return;
+    const beforeWaves=waveSelection(), beforeRuns=runSelection();
     catalogKey = key; waves = nextWaves; runs = nextRuns;
-    const before = fields.map(name => ids[name]);
     choosePair("wave", waves); alignDefaultRuns(); choosePair("run", runs);
     if (pannComparison() && autoSelectWaves) alignPannWaves();
-    if (fields.some((name, i) => ids[name] !== before[i])) resetAssessment();
-    if (ids["wave-a"] !== before[0] || ids["wave-b"] !== before[1] || loadError) void loadPair();
+    const waveChanged=beforeWaves!==waveSelection(), runChanged=beforeRuns!==runSelection();
+    if (waveChanged || runChanged) resetAssessment();
+    if (waveChanged || (runChanged && useModel()) || loadError) void loadPair();
     else render();
   }
 
@@ -369,17 +378,19 @@ document.addEventListener("DOMContentLoaded", () => {
 
   function renderDiagnosis() {
     const out = input("diagnosis");
+    BuckFaultEvidence.render(input("fault-evidence"), isFault() ? diagnosis : null);
+    input("agent-note").hidden = !isFault() || !diagnosis;
     if (!isFault()) { ui(out,""); return; }
     if (!diagnosis) {
       ui(out, loaded.length === 2 && !hasGateFiles() ? "自动故障分析需要两份原始 CSV 和实际门极映射。" : "");
       return;
     }
-    const lines = [BuckFault.interpretations[diagnosis.interpretation], BuckFault.reasons[diagnosis.reason]].filter(Boolean).map(tr);
+    const lines = [BuckFault.interpretation(diagnosis), BuckFault.reasons[diagnosis.reason]].filter(Boolean).map(tr);
     if (Number.isFinite(diagnosis.event_time_s)) lines.push(tr("异常起始时间")+" "+fmt(diagnosis.event_time_s*1e6,6)+" µs");
     if (diagnosis.candidates?.length) lines.push(tr("候选解释")+" · "+
       diagnosis.candidates.map(key=>tr(BuckFault.candidates[key] || "原因待定")).join(" / "));
-    for (const [key,label,unit] of [["recovered_episodes","恢复次数",""],["voltage_ripple_V","电压纹波"," V"],
-      ["current_ripple_A","周期电流纹波"," A"],["off_current_A","关断阶段电流"," A"]]) {
+    for (const [key,label,unit] of [["recovered_episodes","支路局部恢复次数",""],["voltage_ripple_V","异常后电压纹波（5 周期中位数）"," V"],
+      ["current_ripple_A","异常后电流纹波（周期中位数）"," A"],["off_current_A","关断阶段最低电流（周期中位数）"," A"]]) {
       const value=diagnosis.evidence?.[key];
       if (Number.isFinite(value)) lines.push(tr(label)+" "+fmt(value,5)+unit);
     }
@@ -434,10 +445,13 @@ document.addEventListener("DOMContentLoaded", () => {
       return {id,filename:model_reference ? tr("七参数模型参考") : filename,sha256,mapping,created,summary:stats,chart,model_reference};
     });
     const results=pair.every(Boolean) ? pair.map(run=>{
-      const r=run.result, opts=r.options || {};
+      const r=run.result, opts=r.options || {}, pann=r.diagnostics?.pann;
       return {id:run.id,filename:run.dataset?.filename || r.filename || "",
-        sha256:run.dataset?.sha256 || r.file_sha256 || "",method:opts.method || r.method || "",
-        mode:opts.mode || "",mapping:r.mapping,created:run.created,metrics:r.metrics};
+        sha256:runHash(run),method:opts.method || r.method || "",
+        mode:opts.mode || "",mapping:r.mapping,created:run.created,metrics:r.metrics,
+        quality:r.quality, review_reasons:r.review_reasons?.map(reason=>reason.code).filter(Boolean).slice(0,32),
+        pann_completed_epochs:pann?.completed_epochs,pann_stop_reason:pann?.stop_reason,
+        pann_fit_end_s:pann?.fault_window?.fit_end_s};
     }) : [];
     return {workspace:{id:workspace.id,name:workspace.name}, waves,runs:results,parameters:parameterRows(),
       assessment:{manual:manual || null,manual_label:manual ? input("conclusion").selectedOptions[0].textContent : null,
@@ -451,10 +465,10 @@ document.addEventListener("DOMContentLoaded", () => {
     actionController=controller;
     actionMessage={diagnose:"正在比较电流、电压与门极波形…",explain:"正在发送对比记录…",export:"正在生成对比报告…"}[action];
     const stale=()=>signal.aborted || scope!==BuckDevices.current()?.scope || !active();
+    if (action==="diagnose") diagnosis=null;
     render();
     try {
       if (action==="diagnose") {
-        diagnosis=null;
         const result=await BuckComparisonActions.diagnose({waveA:loaded[0],waveB:loaded[1],signal,workspaceId:BuckDevices.current().id});
         if (!stale()) { diagnosis=result; actionMessage=""; }
       } else if(action==="explain") {
@@ -546,13 +560,13 @@ document.addEventListener("DOMContentLoaded", () => {
   input("conclusion").addEventListener("change",()=>{ invalidateActions(); render(); });
   for(const action of ["diagnose","explain","export"]) input(action).addEventListener("click",()=>void execute(action));
   panel.addEventListener("change",event=>{
-    if (!event.target.closest("#compare-trends")) selectionRevision++;
+    if (!event.target.closest("#compare-trends, #fault-library")) selectionRevision++;
   });
   mode.addEventListener("change",()=>{selectionRevision++;setMode();});
   function requestMaintenanceGuide() {
     const csvStatus=state.dataset ? (state.mapping?.pwm ? "pwm_mapped" : "csv_loaded") : "no_csv";
-    const prompt = isFault() ? "请指导我使用故障诊断，了解如何导入待测 CSV、选择健康参考并检查器件故障。" :
-      "请指导我使用维护分析，了解如何导入 CSV、查阅器件手册和对比参数退化。";
+    const prompt = isFault() ? "请指导我使用突发故障诊断，了解如何导入待测 CSV、选择健康参考并检查器件故障。" :
+      "请指导我使用参数退化监测，了解如何导入 CSV、查阅器件手册和对比参数退化。";
     void sendMessage(tr(prompt), {maintenanceGuide:csvStatus});
   }
   function resumeMaintenanceGuide() {
@@ -690,7 +704,7 @@ document.addEventListener("DOMContentLoaded", () => {
       if (step.run_a || step.run_b) throw Error(tr("请指定两条不同的辨识记录。"));
       requested["run-b"]="";
     }
-    const previous = {...ids}, previousSource=input("reference-source").value;
+    const previousWaves=waveSelection(), previousRuns=runSelection(), previousSource=input("reference-source").value;
     showWaveform();
     if (step.then==="diagnose") selectView("fault");
     else if (step.reference_source==="auto") selectView("maintenance");
@@ -701,7 +715,8 @@ document.addEventListener("DOMContentLoaded", () => {
     Object.assign(ids,requested);
     runsPickedByUser=true; populate("run",runs);
     if (pannComparison()) alignPannWaves(); else populate("wave",waves);
-    if (!sameView || previousSource!==input("reference-source").value || previous["wave-a"]!==ids["wave-a"] || previous["wave-b"]!==ids["wave-b"]) resetAssessment();
+    if (!sameView || previousSource!==input("reference-source").value || previousWaves!==waveSelection() ||
+        (useModel() && previousRuns!==runSelection())) resetAssessment();
     else invalidateActions();
     setMode(false);
     const revision=++selectionRevision;

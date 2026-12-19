@@ -63,6 +63,8 @@ def read_csv(raw: bytes, name: str) -> Dataset:
         raise ValueError("CSV 行格式无效，请检查分隔符、引号及每行的列数。")
     if len(frame) < 30:
         raise ValueError("CSV 至少需要 30 行数据。")
+    if len(name) > 150 and name.lower().endswith(".csv"):
+        name = name[:146] + name[-4:]
     return Dataset(name[:150], frame, hashlib.sha256(raw).hexdigest())
 
 

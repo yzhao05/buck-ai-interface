@@ -3,21 +3,19 @@
 const BuckFault = (() => {
   const names = ["time", "current", "voltage", "pwm"];
   const units = ["time_unit", "current_unit", "voltage_unit"];
-  const statuses = {normal:"未检测到异常", abnormal:"检测到波形异常", inconclusive:"当前证据不足"};
+  const statuses = {normal:"未发现异常", abnormal:"检测到波形异常", inconclusive:"数据不足，无法判断"};
   const interpretations = {baseline_match:"与健康参考一致", operating_change:"符合工况变化",
-    fault_candidate:"存在器件故障候选", ambiguous:"多种原因仍可解释波形", insufficient:"现有波形不足以判定"};
+    fault_candidate:"存在器件故障候选", ambiguous:"存在多个可能原因", insufficient:"数据不足，无法判断"};
+  function interpretation(result) {
+    if (result.knowledge_scope==="out_of_domain") return "超出诊断范围";
+    if (result.status==="abnormal" && !result.candidates?.length) return "检测到异常，原因待定";
+    return interpretations[result.interpretation];
+  }
   const reasons = {reference_timing:"请核对健康参考的门极列和开关周期。", insufficient_cycles:"请核对两份记录的起始时间和可比较的周期数。",
     cycle_limit:"共同记录超过 3,000 个开关周期，请截取相同启动条件下的较短记录。",
     baseline_mismatch:"事件前的两条波形已不匹配，请核对初态和工况。", insufficient_coverage:"请核对两份记录的结束时间、采样间隔和数据缺口。",
     quiet:"共同时间段内未见持续的异常偏差。", change:"相对健康参考检测到波形变化。"};
-  const candidates = {
-    output_load_step:"输出负载突变", capacitor_leakage:"电容并联漏电通路（等效候选）", capacitor_short:"电容低阻短路",
-    capacitor_open:"电容支路开路", capacitance_loss:"有效容量下降", capacitor_esr:"电容串联阻抗增大",
-    intermittent_contact:"间歇性接触故障", winding_open:"绕组通路开路（含端接断开）", shorted_turns:"电感匝间短路",
-    core_damage:"有效电感下降（可能为磁芯损伤）", mosfet_open:"MOSFET 沟道无法导通", mosfet_short:"MOSFET 漏源短路",
-    diode_open:"续流二极管开路", diode_short:"续流二极管短路", gate_drive_loss:"门极驱动丢失",
-    gate_source_damage:"MOSFET 栅源钳位（可能为栅源损伤）", unresolved:"故障位置尚不能区分"
-  };
+  const candidates = BuckScenarios.candidates;
   let scope = "", subject = "", reference = null, outcome = null, message = "", working = false;
   const field = key => document.getElementById("fault-" + key);
   function currentScope() { return JSON.stringify([base, sessionId, activeConversation?.id, document.getElementById("device-workspace-value").value]); }
@@ -83,10 +81,12 @@ const BuckFault = (() => {
     if (!outcome) return;
     const node = BuckI18n.node;
     const title = document.createElement("strong");
-    ui(title, statuses[outcome.status]);
+    const summary = interpretation(outcome);
+    const heading = outcome.status==="abnormal" && !outcome.candidates.length ? summary : statuses[outcome.status];
+    ui(title, heading);
     box.append(title);
     const reason = reasons[outcome.reason];
-    for (const label of [interpretations[outcome.interpretation], reason].filter(Boolean)) {
+    for (const label of [summary, reason].filter(label=>label && label!==heading)) {
       const p = document.createElement("p"); ui(p, label); box.append(p);
     }
     const list = document.createElement("dl");
@@ -103,8 +103,8 @@ const BuckFault = (() => {
     }
     const evidence = outcome.evidence || {};
     for (const [key,label,unit,scale] of [
-      ["recovered_episodes","恢复次数","",1], ["voltage_ripple_V","电压纹波"," V",1],
-      ["current_ripple_A","周期电流纹波"," A",1], ["off_current_A","关断阶段电流"," A",1],
+      ["recovered_episodes","支路局部恢复次数","",1], ["voltage_ripple_V","异常后电压纹波（5 周期中位数）"," V",1],
+      ["current_ripple_A","异常后电流纹波（周期中位数）"," A",1], ["off_current_A","关断阶段最低电流（周期中位数）"," A",1],
       ["peak_current_delta_A","最大电流差"," A",1], ["peak_voltage_delta_V","最大电压差"," V",1],
       ["period_s","参考开关周期"," µs",1e6], ["baseline_cycles","基线周期数","",1],
       ["time_resolution_s","起始时间分辨率"," µs",1e6]
@@ -112,6 +112,9 @@ const BuckFault = (() => {
       if (Number.isFinite(evidence[key])) row(label, fmt(evidence[key] * scale, 5) + unit);
     }
     if (list.childElementCount) box.append(list);
+    const evidenceBox = document.createElement("div");
+    BuckFaultEvidence.render(evidenceBox, outcome);
+    if (!evidenceBox.hidden) box.append(evidenceBox);
   }
   async function upload(file) {
     if (!file || historyLocked() || working) return;
@@ -169,6 +172,5 @@ const BuckFault = (() => {
     field("run").onclick = diagnose;
     document.addEventListener("buck-language-change", render);
   }
-  return {bind, refresh, candidates: Object.freeze(candidates),
-    interpretations: Object.freeze(interpretations), reasons: Object.freeze(reasons)};
+  return {bind, refresh, candidates, interpretation, reasons: Object.freeze(reasons)};
 })();

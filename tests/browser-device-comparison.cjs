@@ -90,13 +90,39 @@ const sample = (name, filename) => ({
       document.getElementById(id)?.querySelectorAll('polyline,path').length >= 2));
     const conclusion = page.locator('#compare-conclusion');
     const options = () => conclusion.evaluate(el => [...el.options].map(o => o.value));
-    assert.deepEqual(await options(), ['', 'healthy','inductance_loss','capacitance_loss','lc_loss','capacitor_esr','unresolved']);
+    assert.deepEqual(await options(), ['', 'healthy','capacitance_loss','capacitor_esr','capacitance_loss_esr_rise',
+      'inductance_loss','winding_resistance_rise','inductance_loss_dcr_rise','lc_loss','unresolved']);
+    assert.deepEqual(await conclusion.locator('optgroup option').allTextContents(),['电容量下降','电容内阻增大',
+      '电容量下降且内阻增大','电感量下降','电感绕组电阻增大','电感量下降且绕组电阻增大','电感和电容同时退化']);
+    const checkManualExport = async (key, name) => {
+      assert.equal(await conclusion.inputValue(), key);
+      const ready = page.waitForResponse(r => r.url().endsWith('/api/reports/comparison/pdf') && r.request().method()==='POST');
+      await page.locator('#compare-export').click();
+      const report = await ready;
+      assert.equal(report.status(), 200);
+      await page.waitForSelector('#compare-json[href]');
+      const json = await page.locator('#compare-json').evaluate(async a => (await fetch(a.href)).json());
+      const assessment = (json.comparison || json).assessment;
+      assert.equal(assessment.manual, key);
+      assert.equal(assessment.manual_label, name);
+    };
+    await conclusion.selectOption('inductance_loss_dcr_rise');
+    assert.match(await conclusion.locator('option:checked').getAttribute('label'),/^M06 · 电感量下降且绕组电阻增大 · L ↓ +DCR ↑$/);
+    await checkManualExport('inductance_loss_dcr_rise', '电感量下降且绕组电阻增大');
+    await page.locator('#language-toggle').click();
+    await checkManualExport('inductance_loss_dcr_rise', 'Inductance Loss and DCR Increase');
+    await page.locator('#language-toggle').click();
     await conclusion.selectOption('capacitor_esr');
     await page.locator('#compare-fault').click();
     assert.equal(await conclusion.inputValue(), '');
     assert.deepEqual(await options(), ['', 'healthy','capacitor_leakage','capacitor_short','capacitor_open',
       'intermittent_contact','winding_open','shorted_turns','core_damage','mosfet_open','mosfet_short',
-      'diode_open','diode_short','gate_drive_loss','gate_source_damage','output_load_step','unresolved']);
+      'gate_source_damage','diode_open','diode_short','gate_drive_loss','output_load_step','unresolved']);
+    await conclusion.selectOption('gate_source_damage');
+    await checkManualExport('gate_source_damage','MOSFET Vgs 过低');
+    await page.locator('#language-toggle').click();
+    await checkManualExport('gate_source_damage','Low MOSFET Vgs');
+    await page.locator('#language-toggle').click();
     assert.equal(await page.locator('#compare-wave-a').inputValue(), ids['baseline.csv']);
     assert.equal(await page.locator('#compare-wave-b').inputValue(), ids['test.csv']);
     await page.locator('#compare-healthy-reference').check();
@@ -129,6 +155,7 @@ const sample = (name, filename) => ({
     assert.equal(comparison.parameters.find(row=>row.key==='L_H').baseline,Number(confirmed.L_uH));
     assert.equal(comparison.assessment.manual,'unresolved');
     assert.deepEqual(comparison.assessment.diagnosis.candidates,['mosfet_short']);
+    assert.deepEqual(comparison.assessment.candidate_labels,['MOSFET 漏源短路']);
 
     // Check the real frontend request/stream path without sending an experimental record to a live AI.
     let agent;

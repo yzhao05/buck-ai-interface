@@ -4,8 +4,8 @@ import re
 import json
 import hashlib
 import statistics
-from .schemas import ChatExperiment
-from .parameter_comparison import with_ground_truth
+from .schemas import ExperimentParameters
+from .parameter_comparison import compare_parameters, with_ground_truth
 
 
 READ_RESULT_TOOL = {'type':'function','function':{
@@ -33,12 +33,14 @@ class ResultLibrary:
                  'selected':run.id==self.selected_id} for index,run in enumerate(self.runs)]
 
     def summaries(self):
-        return summarize_experiments([ChatExperiment.model_validate({
-            'id':run.id,'dataset':run.dataset.model_dump(),'parameters':run.result['parameters'],
-            'method':run.result.get('method') or run.result.get('options',{}).get('method'),
-            'pwm_source':run.result.get('options',{}).get('pwm_source'),
-            'ground_truth':run.ground_truth.model_dump() if run.ground_truth else None,
-        }) for run in self.runs])
+        records = []
+        for run in self.runs:
+            result = run.result
+            options = result.get("options") or {}
+            parameters = ExperimentParameters.model_validate(result["parameters"]).model_dump()
+            records.append(_summary(run, result.get("method") or options.get("method"), options.get("pwm_source"),
+                                    parameters, options, result.get("diagnostics", {}), result.get("R_estimated", False)))
+        return records
 
     def read(self, arguments):
         ids = arguments.get('result_ids')
@@ -71,22 +73,25 @@ class ResultLibrary:
                 'source':'right_hand_result_list','missing_material':'Raw CSV, full curves and epoch traces are not included; absent fields are unknown.'}
 
 
+def _summary(run, method, pwm_source, parameters, options, diagnostics, load_estimated):
+    if options.get("mode") == "FULL_STAGE":
+        from .full_stage import unobservable_keys
+        parameters.update(dict.fromkeys(unobservable_keys(options)))
+    try:
+        comparison = compare_parameters(parameters, run.ground_truth, options, diagnostics, load_estimated)
+    except ValueError:
+        # Preserve the remaining archive if a historical comparison overflowed.
+        comparison = None
+    return {"id":run.id, "dataset":run.dataset.model_dump(), "method":method, "pwm_source":pwm_source,
+            "parameters":parameters, "parameter_comparison":comparison}
+
+
 def summarize_experiments(experiments):
     records = []
     for run in experiments:
-        record = {"id": run.id, "dataset": run.dataset.model_dump(),
-                  "method": run.method, "pwm_source": run.pwm_source,
-                  "parameters": run.parameters.model_dump(), "parameter_comparison": None}
-        if run.comparison_context and run.comparison_context.options.mode == "FULL_STAGE":
-            from .full_stage import unobservable_keys
-            record["parameters"].update(dict.fromkeys(unobservable_keys(run.comparison_context.options.model_dump())))
-        if run.ground_truth:
-            truth = {"L_H": run.ground_truth.L_H, "C_F": run.ground_truth.C_F}
-            errors = {key: abs(record["parameters"][unit]/truth[unit]-1)*100
-                      for key, unit in (("L", "L_H"), ("C", "C_F"))}
-            if all(math.isfinite(v) for v in errors.values()):
-                record["parameter_comparison"] = {"ground_truth": truth, "relative_error_pct": errors, "source": "user_provided"}
-        records.append(record)
+        options = run.comparison_context.options.model_dump() if run.comparison_context else {}
+        records.append(_summary(run, run.method, run.pwm_source, run.parameters.model_dump(),
+                                options, {}, options.get("mode") == "LCR"))
     return records
 
 

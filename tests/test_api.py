@@ -82,9 +82,12 @@ def test_upload_fit_chat_and_isolation(client):
     assert blocked.json()["error_code"] == "missing_api_key"
     job=client.post("/api/identify",json=body);assert job.status_code==202
     job_id=job.json()["job_id"]
-    for _ in range(100):
+    # A cold Windows worker may spend several seconds importing numerical
+    # libraries. Bound the wait by elapsed time, independent of polling speed.
+    deadline=time.monotonic()+30
+    while True:
         status=client.get("/api/jobs/"+job_id).json()
-        if status["status"] in ("complete","failed"):break
+        if status["status"] in ("complete","failed") or time.monotonic()>=deadline:break
         time.sleep(.05)
     assert status["status"]=="complete", status
     assert status["stage"] == "complete"

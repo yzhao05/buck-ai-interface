@@ -4,6 +4,7 @@ Input records must repeat the same experiment from power-up with a healthy prefi
 Time and measured gate are used for synchronization; labels and filenames never
 enter this calculation. Similar library entries remain alternative explanations.
 """
+import hashlib
 import json
 from functools import lru_cache
 from pathlib import Path
@@ -11,6 +12,7 @@ from pathlib import Path
 import numpy as np
 
 from .data import extract
+from .fault_features import BINS, bin_means, deviation_mask, physical_features
 from .pann_fault_windows import refine
 from .schemas import Mapping, StrictModel
 
@@ -23,7 +25,11 @@ class FaultDiagnosisRequest(StrictModel):
 
 
 LIBRARY = Path(__file__).parent / "assets" / "buck_fault_signatures.json"
-BINS = 16  # uniform time bins in each reference switching period
+
+
+def template_sha256(path=LIBRARY):
+    """Hash the tracked JSON as LF text, matching Git's blob on all platforms."""
+    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 
 
 @lru_cache(maxsize=1)
@@ -33,21 +39,9 @@ def _library():
 
 def _answer(status, reason, evidence=None, time=None):
     return {"status": status, "reason": reason, "event_time_s": time, "candidates": [],
+            "physical_features": None,
             "interpretation": {"normal": "baseline_match", "abnormal": "ambiguous",
                                "inconclusive": "insufficient"}[status], "evidence": evidence or {}}
-
-
-def _averages(record, times):
-    # Exact integral of piecewise-linear analog and zero-order-held digital samples.
-    t, y = record[:, 0], record[:, 1:4]
-    dt = np.diff(t)
-    dy = np.diff(y, axis=0)
-    dy[:, 2] = 0.
-    total = np.vstack((np.zeros(3), np.cumsum(dt[:, None] * (y[:-1] + dy / 2), axis=0)))
-    index = np.clip(np.searchsorted(t, times, side="right") - 1, 0, len(t) - 2)
-    offset = (times-t[index])[:, None]
-    integrals = total[index] + offset * (y[index] + .5 * dy[index] * offset / dt[index, None])
-    return np.diff(integrals, axis=0) / np.diff(times)[:, None]
 
 
 def _features(delta, start, width):
@@ -92,7 +86,7 @@ def compare_waveforms(record, ref):
     times = np.minimum(end, start+np.arange(bins+1)*period/BINS)
     if end-times[-1] > period*1e-7:
         times = np.r_[times, end]
-    observed, healthy = _averages(record, times), _averages(ref, times)
+    observed, healthy = bin_means(record, times), bin_means(ref, times)
     scale = np.r_[np.maximum(np.quantile(np.abs(healthy[:, :2]), .9, axis=0), 1e-8), 1.]
     delta = (observed-healthy)/scale
     n = ev["baseline_cycles"]*BINS
@@ -111,16 +105,14 @@ def compare_waveforms(record, ref):
         return _answer("inconclusive", "baseline_mismatch", ev), None, None
     # Per-channel guards are relative to the healthy signal scale; the quiet
     # shared prefix raises them when measurement noise or time jitter is present.
-    center = np.median(initial, axis=0)
-    floor = np.maximum([.005, .003, .12], 6*np.quantile(abs(initial-center), .90, axis=0))
-    score = np.max(np.abs(delta-center)/floor, axis=1)
-    flags = score > 1.
-    sustained = np.convolve(flags.astype(int), np.ones(4, dtype=int), mode="full")[3:len(flags)+3] >= 3
-    changes = np.flatnonzero(flags & sustained & (np.arange(len(score)) >= n))
+    center, mask = deviation_mask(delta, initial)
+    changes = np.flatnonzero(mask & (np.arange(len(mask)) >= n))
     # Used only as a domain guard for the optional calibration library.
     domain = np.r_[period, scale[:2], np.mean(healthy[:n, :], axis=0)]
     if not len(changes):
-        return _answer("normal", "quiet", ev), None, domain
+        answer = _answer("normal", "quiet", ev)
+        answer["physical_features"] = physical_features(record, ref, period)
+        return answer, None, domain
     index = int(changes[0])
     # Once a sustained change is confirmed, trace back its first resolvable
     # deviation. Loss of capacitance near regulation may build over many cycles.
@@ -136,24 +128,28 @@ def compare_waveforms(record, ref):
         breaks = np.flatnonzero(np.diff(connected) > BINS)
         index = int(connected[breaks[-1] + 1 if len(breaks) else 0])
     ev["time_resolution_s"] = period/BINS
-    ev["post_event_cycles"] = (len(score)-index)/BINS
+    ev["post_event_cycles"] = (len(mask)-index)/BINS
     answer = _answer("abnormal", "change", ev, float(times[index]))
+    answer["physical_features"] = physical_features(record, ref, period, float(times[index]), event_mask=mask[index:])
     signature = _features(delta-center, index, BINS)
     return answer, signature, domain
 
 
-def diagnose(dataset, mapping, reference, reference_mapping):
+def _diagnose(dataset, mapping, reference, reference_mapping):
     if not (mapping.pwm and reference_mapping.pwm):
         raise ValueError("请为两份波形都映射实际 PWM 门极列。")
     signal = extract(dataset, mapping)[0]
     healthy = extract(reference, reference_mapping)[0]
     answer, feature, domain = compare_waveforms(signal, healthy)
     if feature is None:
+        if answer["status"] == "abnormal":
+            answer["knowledge_scope"] = "insufficient"
         return answer
     library = _library()
     center = np.asarray(library["domain"])
     tolerance = np.maximum(abs(center)*.18, [center[0]*.02, .05, .1, .05, .1, .06])
     if abs(domain[0]/center[0]-1) > .04 or np.any(abs(domain-center)>tolerance):
+        answer["knowledge_scope"] = "out_of_domain"
         return answer
     items = library["entries"]
     scale = np.asarray(library["feature_scale"])
@@ -169,6 +165,7 @@ def diagnose(dataset, mapping, reference, reference_mapping):
     best = distances[ranked[0]]
     answer["evidence"]["signature_distance"] = best
     if best > library["distance_limit"]:
+        answer["knowledge_scope"] = "too_distant"
         return answer
     cutoff = min(library["distance_limit"], max(best*1.7, best+.20))
     matches = [k for k in ranked if distances[k] <= cutoff]
@@ -189,3 +186,8 @@ def diagnose(dataset, mapping, reference, reference_mapping):
     answer["interpretation"] = ("operating_change" if matches == ["output_load_step"] else
                                 "fault_candidate" if len(matches) == 1 else "ambiguous")
     return answer
+
+
+def diagnose(dataset, mapping, reference, reference_mapping):
+    from .knowledge_base.faults import enrich_diagnosis
+    return enrich_diagnosis(_diagnose(dataset, mapping, reference, reference_mapping))

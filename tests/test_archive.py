@@ -217,6 +217,146 @@ def test_file_integrity_clear_generation_and_missing_replica(client):
     assert client.get(file_url).status_code==404
 
 
+def test_upload_persists_all_device_files_without_browser_sync(client, monkeypatch):
+    import gzip
+    monkeypatch.setattr(main, "datasets", main.OrderedDict())
+    assert client.get("/api/health").json()["archive_csv_upload"]
+    session = str(uuid.uuid4())
+    headers = {"X-Session-ID": session}
+    form = {"archive_epoch": "0", "archive_device": "台架 A"}
+    files = {}
+    for n in range(4):
+        raw = b"time,iL,vo\r\n" + b"".join(f"{i},{n},12\r\n".encode() for i in range(50))
+        name, sha = f"wave-{n}.csv", hashlib.sha256(raw).hexdigest()
+        files[sha] = raw
+        reply = client.post("/api/datasets", headers=headers, data=form,
+                            files={"file": (name, gzip.compress(raw), "application/vnd.buck.csv+gzip")})
+        assert reply.status_code == 200, reply.text
+        assert reply.json()["archived_wave"]["sha256"] == sha
+    assert len(main.datasets) == 2
+    # No metadata POST, no separate file transfer, no remaining process cache.
+    main.datasets.clear()
+    monkeypatch.setattr(archive, "store", archive.ArchiveStore(archive.store.directory))
+    inventory = "/api/archive/csv-inventory"
+    assert not client.get(inventory, headers={"X-Archive-Key":"b"*64}).json()["conversations"]
+    row, = client.get(inventory).json()["conversations"]
+    assert row["id"] == session
+    assert {w["sha256"] for w in row["uploads"] if w["device"] == "台架 A"} == set(files)
+    assert {w["sha256"] for w in row["files"]} == set(files)
+    target = {"X-Session-ID": str(uuid.uuid4())}
+    for wave in row["uploads"]:
+        body = dict(conversation_id=session, epoch=0, filename=wave["filename"], sha256=wave["sha256"])
+        response = client.post("/api/datasets/from-archive", json=body, headers=target)
+        dataset = response.json()
+        assert client.get(f"/api/datasets/{dataset['dataset_id']}/csv", headers=target).content == files[wave["sha256"]]
+    ref = client.post("/api/datasets/from-archive?reference=true", json=body, headers=target).json()
+    assert main.datasets[ref["dataset_id"]]["reference"]
+    assert len(client.get(inventory).json()["conversations"]) == 1
+
+
+def test_reopen_across_many_chats_reuses_only_same_vault_cache(client, monkeypatch):
+    monkeypatch.setattr(main, "datasets", main.OrderedDict())
+    monkeypatch.setattr(main, "jobs", main.OrderedDict())
+    raw = b"time,iL,vo\n" + b"0,1,12\n" * 40
+    def upload(key):
+        session = str(uuid.uuid4())
+        result = client.post("/api/datasets", data={"archive_epoch":"0"}, files={"file":("wave.csv", raw)},
+                             headers={"X-Session-ID":session, "X-Archive-Key":key*64})
+        return session, result.json()["dataset_id"]
+    _, other = upload("b")
+    _, pinned = upload("a")
+    main.jobs["busy"] = {"status":"running", "dataset_id":pinned, "created":main.datasets[pinned]["created"]}
+    source, cached = upload("a")
+    body = dict(conversation_id=source, epoch=0, filename="wave.csv", sha256=hashlib.sha256(raw).hexdigest())
+    for _ in range(14):
+        response = client.post("/api/datasets/from-archive", json=body, headers={"X-Session-ID":str(uuid.uuid4())})
+        assert response.status_code == 200
+    assert len(main.datasets) == 12
+    assert other in main.datasets and pinned in main.datasets and cached not in main.datasets
+    assert client.get(f"/api/archive/conversations/{source}/files/{body['sha256']}").content == raw
+
+
+def test_direct_upload_respects_quota_clear_delete_and_invalid_key(client, monkeypatch):
+    monkeypatch.setattr(main, "datasets", main.OrderedDict())
+    session = str(uuid.uuid4())
+    path = "/api/archive/conversations/" + session
+    raw = b"time,iL,vo\n" + b"0,1,12\n" * 40
+    def send(epoch=0, **headers):
+        return client.post("/api/datasets", headers={"X-Session-ID":session, **headers},
+                           data={"archive_epoch":str(epoch)}, files={"file":("wave.csv", raw)})
+    assert send(**{"X-Archive-Key":"bad"}).status_code == 400
+    monkeypatch.setenv("ARCHIVE_MAX_BYTES", str(len(raw)-1))
+    assert send().status_code == 507
+    assert not main.datasets and client.get(path).status_code == 404
+    monkeypatch.setenv("ARCHIVE_MAX_BYTES", str(len(raw)))
+    assert send().is_success and send().is_success
+    saved = client.get(path).json()
+    assert len(saved["files"]) == len(saved["record"]["device_catalog"]["waves"]) == 1
+    assert client.post(path, json=dict(saved["record"],file_epoch=10)).is_success
+    assert send().status_code == 409
+    assert not client.get(path).json()["files"]
+    assert send(10).is_success
+    client.delete(path)
+    assert send(10).status_code == 409
+    assert client.get(path).json()["deleted"]
+
+
+def test_import_archived_dataset_and_copy_to_fresh_chat(client, monkeypatch):
+    assert client.get("/api/health").json()["archive_dataset_import"]
+    monkeypatch.setattr(main, "datasets", main.OrderedDict())
+    source, dest = record(), record()
+    urls = ["/api/archive/conversations/" + r["id"] for r in (source, dest)]
+    assert client.post(urls[0], json=source).is_success
+    raw = b"time,iL,vo\n" + b"".join(f"{i},1,12\n".encode() for i in range(50))
+    sha = hashlib.sha256(raw).hexdigest()
+    path = "/files/" + sha + "?epoch=0"
+    assert client.post(urls[0]+path, files={"file": ("test.csv", raw)}).is_success
+    endpoint = "/api/datasets/from-archive"
+    headers = {"X-Session-ID": dest["id"]}
+    body = dict(conversation_id=source["id"], epoch=0, sha256=sha, filename="test.csv")
+    # Restoring a device waveform references its source without duplicating it.
+    dataset = client.post(endpoint, headers=headers, json=body).json()
+    assert dataset["sha256"] == sha and dataset["rows"] == 50
+    download = "/api/datasets/" + dataset["dataset_id"] + "/csv"
+    assert client.get(download, headers=headers).content == raw
+    assert client.get(download, headers={"X-Session-ID": source["id"]}).status_code == 404
+    assert client.get(urls[1]+path).status_code == 404
+    # A library selection retains an independent copy even before the first sync.
+    assert client.post(endpoint, headers=headers, json=dict(body, copy_epoch=0)).is_success
+    assert client.post(urls[1], json=dest).json()["record"]["draft"] == dest["draft"]
+    assert client.delete(urls[0]).is_success
+    assert client.get(urls[1]+path).content == raw
+    assert client.post(endpoint, headers=headers, json=body).status_code == 410
+
+
+def test_archived_dataset_guards(client, monkeypatch):
+    monkeypatch.setattr(main, "datasets", main.OrderedDict())
+    source, dest = record(), record()
+    url = "/api/archive/conversations/" + source["id"]
+    target = "/api/archive/conversations/" + dest["id"]
+    client.post(url, json=source)
+    raw = b"time,iL,vo\n" + b"0,1,12\n" * 40
+    sha = hashlib.sha256(raw).hexdigest()
+    client.post(url+"/files/"+sha+"?epoch=0", files={"file": ("test.csv", raw)})
+    headers = {"X-Session-ID": dest["id"]}
+    body = dict(conversation_id=source["id"], epoch=0, sha256=sha, filename="test.csv", copy_epoch=0)
+    endpoint = "/api/datasets/from-archive"
+    assert client.post(endpoint, headers={**headers,"X-Archive-Key":"b"*64}, json=body).status_code == 404
+    assert client.post(endpoint, headers=headers, json=dict(body, epoch=1)).status_code == 404
+    assert client.post(endpoint, headers=headers, json=dict(body, sha256="bad")).status_code == 422
+    client.post(target, json=dict(dest, file_epoch=1))
+    assert client.post(endpoint, headers=headers, json=body).status_code == 409
+    client.delete(target)
+    assert client.post(endpoint, headers=headers, json=dict(body, copy_epoch=1)).status_code == 409
+    assert client.get(target).json()["deleted"]
+    with archive.store.connect() as db:
+        db.execute("UPDATE files SET raw=? WHERE sha=?", (b"corrupt",sha))
+    assert client.post(endpoint, headers=headers, json=dict(body, copy_epoch=None)).status_code == 409
+    client.post(url, json=dict(source, file_epoch=1))
+    assert client.post(endpoint, headers=headers, json=body).status_code == 410
+    assert not main.datasets
+
+
 def test_studio_without_persistent_disk_is_reported(client, monkeypatch):
     monkeypatch.delenv("RENDER",raising=False)
     monkeypatch.setenv("APP_ENV","production")

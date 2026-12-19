@@ -171,20 +171,35 @@ function addLocalCsvSelections(catalog,action){
     catalog.set(file.id,{id:file.id,kind:'csv',name:file.name,local:file});
   }
 }
-async function configurationCsvFile(item,signal){
-  if(!item.local)return historicalCsvFile(item.entry,signal);
-  const blob=await api('/api/local-csv/file',{method:'POST',body:{relative_path:item.local.relative_path,id:item.id},asBlob:true,signal});
-  if(item.local.sha256 && await csvDigest(blob)!==item.local.sha256)throw new Error('文件内容已变化，请重新选择。');
-  return new File([blob],item.name,{type:'text/csv'});
+async function stageConfigurationCsv(item,signal,{reference=false}={}){
+  // Mapping and analysis can still fail. Keep the currently displayed dataset usable.
+  const keep=reference ? null : state.dataset?.dataset_id;
+  const copyEpoch=reference ? null : csvImportEpoch(item.entry);
+  // Keep the import provisional while the proposed mapping and settings are
+  // validated. Only a successfully applied action may consume archive quota.
+  const defer=!reference && canCommitCsv();
+  let file,dataset,sourceId,backupSource;
+  if(item.local){
+    const blob=await api('/api/local-csv/file',{method:'POST',body:{relative_path:item.local.relative_path,id:item.id},asBlob:true,signal});
+    if(item.local.sha256 && await csvDigest(blob)!==item.local.sha256)throw new Error('文件内容已变化，请重新选择。');
+    file=new File([blob],item.name,{type:'text/csv'});
+  }else{
+    ({file,dataset,sourceId,backupSource}=await resolveHistoricalCsv(item.entry,signal,{keep,copyEpoch:defer ? null : copyEpoch,reference}));
+  }
+  if(file)dataset=await uploadCsvDataset(file,signal,{keep,reference,epoch:copyEpoch,stageOnly:defer,backupSource});
+  const expected=item.local?.sha256 || item.entry?.sha256;
+  if(expected && dataset.sha256!==expected)throw new Error('文件内容已变化，请重新选择。');
+  return {file:file || null,dataset,copyEpoch,retain:defer && sourceId!==activeConversation.id};
 }
 function validConfigurationExtras(action){
-  const allowed={assets:['csv_id','circuit_id','result_id'],mapping:Object.keys(mappingFields),analysis:['truth_L_H','truth_C_F','reference_csv_id','reference_confirmed','calculate_error']};
+  const truthKeys=truthParts.map(part=>'truth_'+part.key);
+  const allowed={assets:['csv_id','circuit_id','result_id'],mapping:Object.keys(mappingFields),analysis:[...truthKeys,'reference_csv_id','reference_confirmed','calculate_error']};
   for(const [section,keys] of Object.entries(allowed)){
     const values=action[section]||{};
     if(typeof values!=='object'||Array.isArray(values)||Object.keys(values).some(k=>!keys.includes(k)))return false;
     for(const [key,value] of Object.entries(values)){
       if(['reference_confirmed','calculate_error'].includes(key)){if(typeof value!=='boolean')return false;}
-      else if(key.startsWith('truth_')){if(value!==null&&!(typeof value==='number'&&Number.isFinite(value)&&value>0&&value<=1e30))return false;}
+      else if(key.startsWith('truth_')){if(value!==null&&!Number.isFinite(value))return false;}
       else if(value!==null&&typeof value!=='string')return false;
       else if(value===null&&!['circuit_id','reference_csv_id','pwm'].includes(key))return false;
     }
@@ -211,17 +226,7 @@ async function stageConfigurationExtras(action,context,signal){
     if(!item||item.kind!==kind)throw new Error('文件已失效或未上传，请重新选择文件。');
     return item;
   };
-  const staged={};
-  if(assets.csv_id){
-    const item=find(assets.csv_id,'csv');
-    staged.file=await configurationCsvFile(item,signal);
-    const form=new FormData();form.append('file',staged.file);
-    // Mapping and analysis can still fail. Keep the currently displayed dataset usable.
-    const keep=state.dataset?.dataset_id;
-    staged.dataset=await api('/api/datasets'+(keep?'?keep_dataset_id='+encodeURIComponent(keep):''),{method:'POST',body:form,signal});
-    const expected=item.local?.sha256 || item.entry?.sha256;
-    if(expected && staged.dataset.sha256!==expected)throw new Error('文件内容已变化，请重新选择。');
-  }
+  const staged=assets.csv_id ? await stageConfigurationCsv(find(assets.csv_id,'csv'),signal) : {};
   if('circuit_id' in assets){
     const item=assets.circuit_id===null?null:find(assets.circuit_id,'circuit');
     if(item&&(!readConversation(item.conversationId)||savedValue(conversationPrefix+'deleted:'+item.conversationId)))throw new Error('电路图所属会话已删除，请重新选择。');
@@ -229,7 +234,12 @@ async function stageConfigurationExtras(action,context,signal){
     staged.imageChanged=(staged.image?.data_url||'')!==$('controller-image').value;
     if(staged.image&&!validChatImage(staged.image))throw new Error('电路图已失效，请重新上传。');
   }
-  if(assets.result_id){find(assets.result_id,'result');if(!readConversation(activeConversation.id)?.experiments?.some(r=>r.id===assets.result_id))throw new Error('结果已失效。');}
+  let selected=null;
+  if(assets.result_id){
+    find(assets.result_id,'result');
+    selected=readConversation(activeConversation.id)?.experiments?.find(run=>run.id===assets.result_id);
+    if(!selected)throw new Error('结果已失效。');
+  }
   if(staged.dataset||Object.keys(patch).length){
     const data=staged.dataset||state.dataset;if(!data)throw new Error('请先选择 CSV。');
     const previous=staged.dataset && (!state.dataset || assets.csv_id?.startsWith('local-csv:'))
@@ -252,35 +262,47 @@ async function stageConfigurationExtras(action,context,signal){
     if(!state.result&&!assets.result_id)throw new Error('请先选择或完成一次辨识，再设置真值或诊断参考。');
     if(staged.dataset||staged.mapping)throw new Error('更换数据/列映射后请先完成辨识，再设置真值或诊断参考。');
     if(analysis.reference_csv_id){
-      const item=find(analysis.reference_csv_id,'csv'),file=await configurationCsvFile(item,signal),form=new FormData();form.append('file',file);
-      staged.reference=await api('/api/datasets?reference=true',{method:'POST',body:form,signal});
+      staged.reference=(await stageConfigurationCsv(find(analysis.reference_csv_id,'csv'),signal,{reference:true})).dataset;
     }
     const existingRef=selectedDiagnosticReference();
     const referenceAvailable='reference_csv_id' in analysis?Boolean(staged.reference):Boolean(existingRef&&(!assets.result_id||existingRef.resultId===assets.result_id));
     if(analysis.reference_confirmed&&!referenceAvailable)throw new Error('请先指定诊断参考 CSV。');
-    if(analysis.calculate_error){
-      const truth=assets.result_id?readConversation(activeConversation.id)?.experiments?.find(r=>r.id===assets.result_id)?.ground_truth:null;
-      const l='truth_L_H' in analysis?analysis.truth_L_H:assets.result_id?truth?.L_H:Number(state.truthDraft.l)/1e6;
-      const c='truth_C_F' in analysis?analysis.truth_C_F:assets.result_id?truth?.C_F:Number(state.truthDraft.c)/1e6;
-      if(!(l>0&&c>0))throw new Error('计算真值误差需要同时提供真实 L 和 C。');
+    const edits=Object.entries(analysis).filter(([key])=>key.startsWith('truth_'));
+    if(edits.length||analysis.calculate_error){
+      const result=selected?.result||state.result, parts=truthFields(result);
+      const draft=selected ? Object.fromEntries(parts.map(({key,id,scale})=>
+        [id,selected.ground_truth?.[key]==null?'':String(selected.ground_truth[key]*scale)])) : {...state.truthDraft};
+      for(const [name,value] of edits){
+        const part=parts.find(p=>name==='truth_'+p.key);
+        if(!part || (value!==null&&!validTruthValue(part,value)))throw new Error('配置操作格式无效。');
+        draft[part.id]=value===null?'':String(value*part.scale);
+      }
+      if(analysis.calculate_error){
+        const {error}=parseTruthDraft(result,draft);
+        if(error)throw new Error(error);
+      }
+      if(edits.length)staged.truthDraft=draft;
     }
   }
-  if(configurationFingerprint()!==context.fingerprint)throw new Error('会话、数据或设置已变化，本次操作未应用。请按当前界面重新发送指令。');
+  if(configurationFingerprint()!==context.fingerprint || (staged.dataset && (readConversation(activeConversation.id)?.file_epoch || 0)>staged.copyEpoch))
+    throw new Error('会话、数据或设置已变化，本次操作未应用。请按当前界面重新发送指令。');
   return staged;
 }
 async function applyConfigurationExtras(action,staged){
   const assets=action.assets||{},analysis=action.analysis||{},labels=[];
   if(staged.dataset){
+    if (staged.retain) await retainCsv(staged.dataset,staged.copyEpoch,taskBatch.controller.signal);
+    activeConversation.file_epoch=staged.copyEpoch;
     state.deviceWaveSource=null;
-    state.dataset=staged.dataset;BuckDevices.rememberWave(null);state.csvFile=staged.file;fillMappings(staged.dataset);
+    state.dataset=staged.dataset;BuckDevices.rememberWave(null,staged.dataset.archived_wave);state.csvFile=staged.file;fillMappings(staged.dataset);
     $('file-info').hidden=false;$('file-name').textContent=staged.dataset.filename;ui($('file-rows'),`${staged.dataset.rows} 行 · CSV 已读取`);
     ui($('chat-context'),`已关联：${staged.dataset.filename}`);labels.push('CSV = '+staged.dataset.filename);
-    await archiveCurrentCsv(staged.file);
+    if(staged.file && !(staged.dataset.archived_wave && archivePersistent))await archiveCurrentCsv(staged.file);
+    else csvWarning();
   }
   if(staged.mapping){
     if(state.deviceWaveSource && BuckDevices.mapKey(staged.mapping)!==BuckDevices.mapKey(state.deviceWaveSource.mapping)){
-      state.deviceWaveSource=null;
-      await archiveCurrentCsv(state.csvFile);
+      await retainRemappedCsv(taskBatch.controller.signal);
     }
     const preserveResult=!staged.dataset&&state.result&&Object.entries(staged.mapping).every(([key,value])=>state.mapping?.[key]===value);
     for(const [key,id] of Object.entries(mappingFields))$(id).value=staged.mapping[key]??'';
@@ -294,9 +316,14 @@ async function applyConfigurationExtras(action,staged){
     $('controller-image').value=staged.image?.data_url||'';$('controller-image-name').value=staged.image?.name||'';
     labels.push(tr('电路图')+' = '+(staged.image?.name||tr('默认接线图')));
   }
-  if(assets.result_id){await selectExperiment(assets.result_id,{fromChat:true,fetchFull:false});labels.push(tr('结果')+' = '+assets.result_id);}
-  for(const [key,field] of [['truth_L_H','l'],['truth_C_F','c']])if(key in analysis){
-    state.truthDraft[field]=analysis[key]===null?'':convertedField(analysis[key],1e6);state.truthComparison=null;state.truthError='';labels.push(`${key} = ${analysis[key]??''}`);
+  if(assets.result_id){
+    await selectExperiment(assets.result_id,{fromChat:true,fetchFull:false});
+    if(state.resultId!==assets.result_id)throw new Error('结果已失效。');
+    labels.push(tr('结果')+' = '+assets.result_id);
+  }
+  if(staged.truthDraft){
+    state.truthDraft=staged.truthDraft;state.truthComparison=null;state.truthError='';
+    for(const [key,value] of Object.entries(analysis))if(key.startsWith('truth_'))labels.push(`${key} = ${value??''}`);
   }
   if('reference_csv_id' in analysis){
     diagnosticReference=staged.reference?{owner:sessionId,resultId:state.resultId,base,dataset_id:staged.reference.dataset_id,filename:staged.reference.filename}:null;
@@ -304,7 +331,10 @@ async function applyConfigurationExtras(action,staged){
   }
   if('reference_confirmed' in analysis)$('diagnostic-reference-confirm').checked=analysis.reference_confirmed;
   if(analysis.calculate_error)calculateParameterError({fromChat:true});
-  else if('truth_L_H' in analysis||'truth_C_F' in analysis){captureExperiment({updateTruth:true});displayTruthComparison();}
+  else if(staged.truthDraft){
+    captureExperiment({updateTruth:true});
+    if(state.result)displayResult({preserveZoom:true});else displayTruthComparison();
+  }
   if(staged.reference&&!$('diagnostic-reference-confirm').checked)labels.push(tr('请确认：此参考是否来自同一实验、同一工况，仅去除了测量噪声？确认前不会用它做参考对照。'));
   return labels;
 }

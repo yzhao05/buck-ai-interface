@@ -80,6 +80,13 @@ class Run(Source):
     mode: Text = ""
     current_rmse_A: Number | None = None
     voltage_rmse_V: Number | None = None
+    quality: Text | None = None
+    current_nrmse_pct: Number | None = None
+    voltage_nrmse_pct: Number | None = None
+    pann_completed_epochs: int | None = Field(default=None, ge=0)
+    pann_stop_reason: Text | None = None
+    pann_fit_end_s: Number | None = None
+    review_reasons: list[Text] = Field(default_factory=list, max_length=32)
 
 
 class Parameter(Evidence):
@@ -93,6 +100,70 @@ class Parameter(Evidence):
     statusB: Status
 
 
+class WindowMetrics(Evidence):
+    current_mean_A: Number | None
+    voltage_mean_V: Number | None
+    current_peak_A: Number | None
+    voltage_peak_V: Number | None
+    current_min_A: Number | None
+    voltage_min_V: Number | None
+    current_pp_A: Number | None
+    voltage_pp_V: Number | None
+    current_ripple_A: Number | None
+    voltage_ripple_V: Number | None
+    on_slope_A_per_us: Number | None
+    off_slope_A_per_us: Number | None
+    dv_di_ohm: Number | None
+    duty_pct: Number | None
+    gate_edges: int
+
+
+class FaultWindow(Evidence):
+    start_s: Number
+    end_s: Number
+    cycles: Number
+    observed: WindowMetrics
+    reference: WindowMetrics
+    delta: WindowMetrics
+
+
+class Recovery(Evidence):
+    status: Literal["persistent", "recovered", "insufficient_data", "no_event"]
+    abnormal_cycles: int
+    recovery_count: int
+    observed_cycles: int
+    first_recovery_s: Number | None
+
+
+class PhysicalFeatures(Evidence):
+    period_s: Number
+    event_time_s: Number | None
+    before: FaultWindow | None
+    after: FaultWindow | None
+    tail: FaultWindow | None
+    recovery: Recovery
+
+
+class FaultCard(Evidence):
+    id: Text
+    code: Text
+    fault_id: Text
+    name: Text
+    name_en: Text
+    mechanism: Text
+    mechanism_en: Text
+    support: Text
+    support_en: Text
+    contradiction: Text
+    contradiction_en: Text
+    alternatives: Text
+    alternatives_en: Text
+    verify: Text
+    verify_en: Text
+    observations: list[Text] = Field(max_length=8)
+    observations_en: list[Text] = Field(max_length=8)
+
+
 class Detection(Evidence):
     status: Literal["normal","abnormal","inconclusive"]
     reason: Text
@@ -100,6 +171,9 @@ class Detection(Evidence):
     event_time_s: Number | None = None
     candidates: list[Text] = Field(default_factory=list, max_length=32)
     evidence: dict[Annotated[str, Field(max_length=64)], Number] = Field(default_factory=dict,max_length=20)
+    physical_features: PhysicalFeatures | None = None
+    knowledge_scope: Literal["matched","out_of_domain","too_distant","insufficient","quiet","ambiguous"] | None = None
+    knowledge_evidence: list[FaultCard] = Field(default_factory=list, max_length=16)
 
 
 class Assessment(Evidence):

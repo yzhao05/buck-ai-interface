@@ -8,6 +8,9 @@ from . import manual_import
 from .buck_knowledge_calculations import calculation_specs_for
 from .knowledge_base.buck import FORMULA_DOCUMENTS
 from .knowledge_base.ui import UI_DOCUMENTS
+from .knowledge_base.faults import (
+    BY_CODE as FAULT_PROFILES, CASE_TYPES, COMPONENTS, DOCUMENTS as FAULT_DOCUMENTS, INDEX_FIELDS, MAINTENANCE,
+)
 from .knowledge_base import manuals, tdk_curve
 
 DOCUMENTS = [
@@ -59,6 +62,7 @@ DOCUMENTS.extend(FORMULA_DOCUMENTS)
 DOCUMENTS.extend(UI_DOCUMENTS)
 DOCUMENTS.extend(manuals.DOCUMENTS)
 DOCUMENTS.append(tdk_curve.DOCUMENT)
+DOCUMENTS.extend(FAULT_DOCUMENTS)
 
 # Browsing and direct reads deliberately bypass relevance ranking.
 _BY_ID = {doc['id']: doc for doc in DOCUMENTS}
@@ -67,19 +71,59 @@ if len(_BY_ID) != len(DOCUMENTS):
 
 
 def _category(doc):
-    if doc.get('kind') == 'manual':
-        return 'manual'
+    if doc.get('kind') in ('manual', 'fault'):
+        return doc['kind']
     return 'formula' if doc.get('kind') == 'formula' else 'ui' if doc['id'].startswith('ui-') else 'method'
 
 
-def list_knowledge(category='all', offset=0, limit=30, manual_id=None):
+FAULT_FILTERS = {
+    'component': {'type': 'string', 'enum': list(COMPONENTS),
+                  'description': '按主元件筛选故障知识库。' + '，'.join(
+                      key+' '+names[0] for key,names in COMPONENTS.items())+'。F12 属于驱动电路，F13 属于 MOSFET。'},
+    'case_type': {'type': 'string', 'enum': list(CASE_TYPES),
+                  'description': '仅筛选故障知识库中的一种记录。fault 为器件故障，parameter_step 为参数突变对照，operating_change 为正常工况变化。'},
+}
+_COMPONENT_KEYS = {name.casefold(): key for key, names in COMPONENTS.items() for name in (key, *names)}
+_COMPONENT_KEYS.update({'二极管':'diode', '驱动芯片':'gate_driver', '驱动器':'gate_driver',
+                        '驱动':'gate_driver', 'gate drive':'gate_driver', 'mos管':'mosfet', 'mos 管':'mosfet'})
+_COMPONENT_ORDER = {key: index for index,key in enumerate(COMPONENTS)}
+
+
+def fault_filters(component=None, case_type=None):
+    """Validate before lookup so an unknown component can never widen the search."""
+    filters = {}
+    if component is not None:
+        key = _COMPONENT_KEYS.get(component.strip().casefold()) if isinstance(component, str) else None
+        if key is None:
+            raise ValueError('Unknown fault component')
+        filters['component'] = key
+    if case_type is not None:
+        if not isinstance(case_type, str) or case_type not in CASE_TYPES:
+            raise ValueError('Unknown fault case_type')
+        filters['case_type'] = case_type
+    return filters
+
+
+def _matches_fault(doc, filters):
+    return doc.get('kind') == 'fault' and all(doc[k] == v for k,v in filters.items())
+
+
+def list_knowledge(category='all', offset=0, limit=30, manual_id=None, component=None, case_type=None):
     """Return a stable, paginated catalogue, not citable full-text evidence."""
-    if category not in ('all', 'method', 'formula', 'ui', 'manual'):
+    if category not in ('all', 'method', 'formula', 'ui', 'manual','fault'):
         raise ValueError('Unknown knowledge category')
     if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 100:
         raise ValueError('offset must be nonnegative and limit must be 1–100')
-    imported, _ = manual_import.corpus()
-    selected = [doc for doc in (*DOCUMENTS, *imported) if category == 'all' or _category(doc) == category]
+    filters = fault_filters(component, case_type)
+    if filters and (manual_id is not None or category not in ('all','fault')):
+        raise ValueError('Fault filters require category fault or all, without manual_id')
+    if category == 'fault' or filters:
+        category = 'fault'
+        selected = [doc for doc in FAULT_DOCUMENTS if _matches_fault(doc,filters)]
+        selected.sort(key=lambda d: (_COMPONENT_ORDER[d['component']], d['case_type'], d['fault_id']))
+    else:
+        imported, _ = manual_import.corpus()
+        selected = [doc for doc in (*DOCUMENTS, *imported) if category == 'all' or _category(doc) == category]
     if manual_id is not None:
         if not isinstance(manual_id, str) or not re.fullmatch(r'0[1-9]|1[0-2]|pdf-[a-f0-9]{64}', manual_id) or category not in ('all', 'manual'):
             raise ValueError('manual_id must select a bundled or imported manufacturer manual with category all or manual')
@@ -91,11 +135,13 @@ def list_knowledge(category='all', offset=0, limit=30, manual_id=None):
                  'summary': summary[:240], 'tags': doc['tags']}
         if doc.get('manual_id'):
             entry['manual_id'] = doc['manual_id']
+        if doc.get('kind') == 'fault':
+            entry.update({k:deepcopy(doc[k]) for k in INDEX_FIELDS})
         if doc.get('calculations'):
             entry['calculation_ids'] = [recipe['formula_id'] for recipe in doc['calculations']]
         entries.append(entry)
     end = offset + len(entries)
-    return {'category': category, 'total': len(selected), 'offset': offset, 'count': len(entries),
+    return {'category': category, **filters, 'total': len(selected), 'offset': offset, 'count': len(entries),
             'next_offset': end if end < len(selected) else None, 'entries': entries,
             'note': '目录仅用于选读；引用前请用 read_knowledge 读取全文。'}
 
@@ -133,9 +179,10 @@ def read_knowledge(ids, dc_current_A=None, x_value=None):
 BROWSE_TOOLS = [
     {'type': 'function', 'function': {
         'name': 'list_knowledge',
-        'description': '浏览知识目录。分类包括项目方法 method、公式 formula、界面 ui、厂家手册 manual。可分页，按 manual_id 选手册，再用 read_knowledge 凭 ID 读取全文。',
+        'description': '浏览知识目录。分类包括项目方法 method、公式 formula、界面 ui、厂家手册 manual、故障案例 fault。可分页。故障案例按元件分组，可用 component 和 case_type 筛选。手册用 manual_id 筛选。凭 ID 调用 read_knowledge 读全文。',
         'parameters': {'type': 'object', 'properties': {
-            'category': {'type': 'string', 'enum': ['all', 'method', 'formula', 'ui', 'manual'], 'default': 'all'},
+            'category': {'type': 'string', 'enum': ['all', 'method', 'formula', 'ui', 'manual','fault'], 'default': 'all'},
+            **FAULT_FILTERS,
             'manual_id': {'type': 'string', 'pattern': '^(0[1-9]|1[0-2]|pdf-[a-f0-9]{64})$', 'description': '可选，按内置手册编号或导入手册的 pdf- 标识筛选；manual 分类的前 12 项为手册总览。'},
             'offset': {'type': 'integer', 'minimum': 0, 'default': 0},
             'limit': {'type': 'integer', 'minimum': 1, 'maximum': 100, 'default': 30}},
@@ -174,9 +221,56 @@ _AVERAGE_LENGTH = sum(_LENGTHS) / len(_LENGTHS)
 _DF = Counter(token for counts in _COUNTS for token in counts)
 
 
-def retrieve(query, count=4):
+def _case_key(text):
+    return re.sub(r'[\s_·–-]+', '', text.casefold())
+
+
+_FAULT_NAMES = {_case_key(label): doc for doc in FAULT_DOCUMENTS
+                for label in (doc['id'], doc['fault_id'], doc['code'], *doc['aliases'],
+                              FAULT_PROFILES[doc['code']]['name'], FAULT_PROFILES[doc['code']]['name_en'])}
+_MAINTENANCE_NAMES = {name.casefold() for key,(zh,en,_) in MAINTENANCE.items() for name in (key,zh,en)}
+_UI_CONTROLS = {control.casefold() for doc in UI_DOCUMENTS for control in doc['controls']}
+
+
+def _fault_lookup(query, filters):
+    """Resolve a direct catalogue lookup, or defer open-ended questions to BM25."""
+    # A UI control such as capacitor-esr can normalize to a fault code.
+    # Retain exact-control priority outside the dedicated fault browser.
+    if not filters and query in _UI_CONTROLS:
+        return None
+    group = re.fullmatch(r'(.+?)(?:相关|有哪些)?\s*(?:故障|faults?)(?:有哪些)?[？?]?', query)
+    key = _COMPONENT_KEYS.get(group[1].strip() if group else query)
+    if key and (group or filters):
+        # A component query and an explicit filter are constraints on the same row.
+        return [d for d in FAULT_DOCUMENTS if d['component'] == key
+                and (not group or d['case_type']=='fault') and _matches_fault(d,filters)]
+    # Maintenance IDs are also mentioned in fault histories. A direct request
+    # for a staged scenario should open its own catalogue, not a citing case.
+    if not filters and query in _MAINTENANCE_NAMES:
+        return [_BY_ID['ui-device-comparison']]
+    compact = _case_key(query)
+    number = re.fullmatch(r'(?:fault)?([fct])(\d{1,2})', compact)
+    if number:
+        # C1 and T1 are circuit designators outside the fault browser.
+        if not filters and compact in ('c1', 'c2', 't1'):
+            return None
+        compact = number[1]+number[2].zfill(2)
+    doc = _FAULT_NAMES.get(compact)
+    if doc:
+        return [doc] if _matches_fault(doc,filters) else []
+    if filters and number:
+        return []
+    return None
+
+
+def retrieve(query, count=4, *, component=None, case_type=None):
     """Rank exact controls and numeric identifiers ahead of general BM25 matches."""
-    q = query.lower()[:1000]
+    q = query.lower()[:1000].strip()
+    filters = fault_filters(component, case_type)
+    limit = max(0, min(count, 8))
+    direct = _fault_lookup(q, filters)
+    if direct is not None:
+        return deepcopy(direct[:limit])
     terms = set(_tokens(q))
     numeric_ids = {term for term in terms if term.isdecimal()}
     ranked = []
@@ -190,6 +284,8 @@ def retrieve(query, count=4):
         df = _DF + Counter(token for count in extra for token in count)
         average = sum(lengths) / len(lengths)
     for doc, counts, length in zip(docs, counts_list, lengths):
+        if filters and not _matches_fault(doc, filters):
+            continue
         score = 0.0
         for token in terms:
             tf = counts[token]
@@ -198,7 +294,15 @@ def retrieve(query, count=4):
                 score += idf * tf * 2.2 / (tf + 1.2 * (.25 + .75 * length / average))
         if score > 0:
             exact_control = q.strip() in doc.get('controls', ())
-            rank = (exact_control, not numeric_ids.isdisjoint(counts), score)
+            exact_fault = doc.get('kind')=='fault' and (doc['fault_id'].lower() in terms or doc['code'] in terms or doc['id'] in terms)
+            # A contrasting case can mention the exact same name in its body.
+            # Give a named case priority, while keeping explicit IDs first.
+            named_fault = alias = False
+            if doc.get('kind') == 'fault':
+                profile = FAULT_PROFILES[doc['code']]
+                named_fault = any(profile[k].lower() in q for k in ('name','name_en'))
+                alias = any(term.casefold() == q.strip() for term in doc['aliases'])
+            rank = (exact_control, exact_fault, named_fault, alias, not numeric_ids.isdisjoint(counts), score)
             ranked.append((rank, doc))
     ranked.sort(key=lambda item: item[0], reverse=True)
-    return [deepcopy(doc) for _, doc in ranked[:max(0, min(count, 8))]]
+    return [deepcopy(doc) for _, doc in ranked[:limit]]

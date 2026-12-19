@@ -35,7 +35,10 @@ window.BuckComparisonActions = (() => {
         display_envelope:displayEnvelope(row.chart)};
     });
     const runs=snapshot.runs.map(row => row ? {...source(row), method:row.method, mode:row.mode,
-      current_rmse_A:row.metrics?.current_rmse_A, voltage_rmse_V:row.metrics?.voltage_rmse_V} : null);
+      current_rmse_A:row.metrics?.current_rmse_A, voltage_rmse_V:row.metrics?.voltage_rmse_V,
+      current_nrmse_pct:row.metrics?.current_nrmse_pct, voltage_nrmse_pct:row.metrics?.voltage_nrmse_pct,
+      quality:row.quality, review_reasons:row.review_reasons, pann_completed_epochs:row.pann_completed_epochs,
+      pann_stop_reason:row.pann_stop_reason, pann_fit_end_s:row.pann_fit_end_s} : null);
     const {manual, manual_label, reference_healthy, diagnosis}=snapshot.assessment;
     return {workspace:snapshot.workspace, waves, runs, parameters:snapshot.parameters.map(
       ({key,label,unit,baseline,a,b,statusA,statusB}) => ({key,label,unit,baseline,a,b,statusA,statusB})),
@@ -79,7 +82,8 @@ window.BuckComparisonActions = (() => {
     signal?.throwIfAborted();
     const stamp=exported_at.replace(/[^0-9]/g,"").slice(0,17);
     const stem="buck-comparison-"+stamp;
-    const json=new Blob([JSON.stringify({format:"buck-device-comparison-v1",language,exported_at,...snapshot},null,2)],
+    const json=new Blob([JSON.stringify({format:"buck-device-comparison-v1",language,exported_at,...snapshot,
+      assessment:comparison.assessment},null,2)],
       {type:"application/json;charset=utf-8"});
     const files={pdfUrl:URL.createObjectURL(pdf), jsonUrl:URL.createObjectURL(json), pdfName:stem+".pdf", jsonName:stem+".json"};
     const link=document.createElement("a");

@@ -5,6 +5,8 @@ so a frontend change cannot silently leave the assistant's manual incomplete.
 No browser values, credentials or runtime DOM are copied into the knowledge base.
 """
 
+from .faults import MAINTENANCE
+
 UI_DOCUMENTS = []
 
 
@@ -30,10 +32,10 @@ entry('language', '顶部语言与服务状态', 'language-toggle connection-sta
       'EN/中文切换界面语言。新任务的流式说明和最终回答使用发送时的界面语言，恢复同一任务时沿用原语言。后端已连接表示后端健康检查成功，不等于模型回答或 PLECS 仿真已经成功。尚未连接时去连接设置核对地址。提示条 × 只关闭当前提示，不修复错误也不撤销操作。')
 entry('csv-upload', '导入波形：拖入或选择 PLECS CSV', 'csv-file dropzone',
       '上传 导入 CSV 波形 upload import waveform',
-      '点击上传区或拖入 CSV，每个文件最大 32 MiB，不设行数上限。从选择 CSV 到波形检查共用 2 分钟上限。提示会标明失败环节，有 HTTP 响应时可依状态码和服务端说明排查；若显示已接收但波形检查失败，可在当前数据上更正列映射后重新检查。使用本地后端时，也可在连接设置保存包含实验 CSV 的文件夹，再告诉助手文件名。助手可递归搜索该目录，找到明确匹配后直接加载，同名文件可用相对路径区分。导入后读取列、建议映射并检查数据，不会仅因上传就开始参数辨识。需要时间、电感电流、输出电压；实际 PWM 列可选。接着核对信号与单位映射。')
+      '点击上传区多选文件或拖入多份 CSV，逐份处理，每个文件最大 32 MiB，不设行数上限。每份 CSV 的单次导入和波形检查共用 2 分钟。批量结束时显示完成数和未通过的文件名。托管页面上传成功时服务器已保存原件和设备归属。若显示已接收但波形检查失败，可在当前数据上更正列映射后重新检查。使用本地后端时，也可在连接设置保存包含实验 CSV 的文件夹，再告诉助手文件名。助手可递归搜索该目录，找到明确匹配后直接加载，同名文件可用相对路径区分。导入后读取列、建议映射并检查数据，不会仅因上传就开始参数辨识。需要时间、电感电流、输出电压，实际 PWM 列可选。接着核对信号与单位映射。')
 entry('csv-library', '内置实验示例与设备上传的历史 CSV', 'load-demo empty-demo toggle-csv-library csv-library-list csv-library-menu',
       '示例 历史CSV 下拉 文件列表 demo historical CSV library',
-      '加载内置实验示例（空波形区的加载实验示例也是同一入口）加载项目示例数据，不生成一次新的实测实验。旁边下拉箭头展开/收起当前设备历次上传的 CSV 列表，包含还没有做参数辨识的文件。当前设备跨会话按文件内容去重，同名但内容不同的文件分别列出，可看 SHA-256 前缀区分。点击聊天区不会自动收起；列表内按Esc可收起。点击文件后收起列表并加载到当前会话；这不等于切换到文件原来的会话。加载时先校验当前设备的浏览器副本，再尝试同一内容的归档副本。两端清单均已核对却找不到文件时，列表标记“仅有上传记录，尚未找到文件副本”；清单查询失败时提示查询不完整，可恢复连接后重试同步。确认所有副本均缺失时需重新上传原文件。', 'frontend/csv-library.js')
+      '加载内置实验示例（空波形区的加载实验示例也是同一入口）加载项目示例数据，不生成一次新的实测实验。旁边下拉箭头展开/收起当前设备历次上传的 CSV 列表，包含还没有做参数辨识的文件。当前设备跨会话按文件内容去重，同名但内容不同的文件分别列出，可看 SHA-256 前缀区分。点击聊天区不会自动收起，列表内按 Esc 可收起。新会话沿用当前设备，可直接告诉助手文件名或从列表选择，文件会加载到当前会话。托管工作台直接读取服务器归档。纯本机开发模式优先校验浏览器副本。两端清单均已核对却找不到文件时，列表标记“仅有上传记录，尚未找到文件副本”。清单查询失败时提示查询不完整，可恢复连接后重试同步。确认所有副本均缺失时需重新上传原文件。', 'frontend/csv-library.js')
 entry('csv-clear', '清除当前数据 ×', 'clear-data file-info',
       '清除 数据 删除CSV clear current data',
       '文件名旁的 × 清除当前后端数据集并重置实验显示。会话使用过具名设备工作区时，已归档的各设备 CSV 仍可从历史列表重新加载。始终只用默认工作区的会话同时清除本会话的 CSV 附件。已有辨识摘要仍保留。任务运行期间请等待任务结束。')
@@ -49,19 +51,26 @@ entry('device-workspace', '导入波形下方的设备工作区',
 entry('device-comparison', '波形与辨识结果对比：选择参考与待测记录',
       'comparison-mode compare-maintenance compare-fault baseline-save baseline-reload compare-method compare-wave-a compare-wave-b compare-run-a compare-run-b compare-reference-source compare-healthy-reference compare-diagnose compare-conclusion compare-explain compare-export compare-pdf compare-json',
       '两次结果对比 设备 波形叠加 参数趋势 健康 感性容性衰退 器件短路 开路 人工判定 解释 导出 comparison waveform overlay results',
-      '点击右栏标题旁的下箭头，选择「波形与辨识结果对比」。选择「维护分析」查看基准与退化，或选「故障诊断」检查波形与器件故障。切换入口会清空人工判定和健康确认。在当前设备的记录里选参考 A 和待测 B，查看测量波形叠加、两次辨识的参数值与状态。'
+      '点击右栏标题旁的下箭头，选择「波形与辨识结果对比」。选择「参数退化监测」查看基准与退化，或选「突发故障诊断」检查波形与器件故障。切换入口会清空人工判定和健康确认。在当前设备的记录里选参考 A 和待测 B，查看测量波形叠加、两次辨识的参数值与状态。'
       '两种分析共用上方的「设备基准参数」。切换时保留基准框和未保存的输入，可保存当前设备已确认的 L、rL、Cw、C、rC、ESL 和 Ron。七项填齐后点击「保存基准参数」，切回同一设备可查看或更新。'
       '波形选择框下分别列出 A、B 可绘制的信号及数量。电感电流、输出电压和实际门极 PWM 按信号类型对齐。只有一侧含某个信号时，这张图只画该侧并标明「仅 A」或「仅 B」。'
-      '维护分析显示参数趋势折线图，故障诊断按设备基准、A、B 展示各参数。结果标题右侧可选择辨识方法。PANN 七参数选择使用全部留空、实际门极 PWM 的完整功率级结果，按 CSV 内容和信号映射关联两侧波形。'
+      '参数退化监测显示参数趋势折线图，突发故障诊断按设备基准、A、B 展示各参数。结果标题右侧可选择辨识方法。PANN 七参数选择使用全部留空、实际门极 PWM 的完整功率级结果，按 CSV 内容和信号映射关联两侧波形。'
       '确认波形 A 为相同初态和工况的健康参考后，可用两份记录的实际门极、电流和电压检测变化，并查看候选原因。'
-      '在「对比结论」将参考波形来源设为 auto：已保存七参数时，用待测 B 从上电开始的实际 PWM 生成七参数模型参考，显示预测与实测绕组电流、端电压及时间加权 RMSE。Vin、固定负载和频率取匹配 B 的选中辨识记录，缺失时取左侧设置，模型采用标准反馈电路和 12 V 电容初态。单份 B 即可使用。要按实测健康 A 定位故障，切到「故障诊断」，再确认 A 的健康工况。'
-      '人工判定、波形检测和参数变化分别展示。让 Agent 解释或导出对比报告时会使用界面上所选的 A、B 记录。', 'frontend/comparison-view.js')
-entry('parameter-trends', '维护分析：选择参数和 CSV 查看辨识趋势折线图',
-      'trend-parameters trend-files trend-all trend-none',
+      '在「对比结论」将参考波形来源设为 auto：已保存七参数时，用待测 B 从上电开始的实际 PWM 生成七参数模型参考，显示预测与实测绕组电流、端电压及时间加权 RMSE。Vin、固定负载和频率取匹配 B 的选中辨识记录，缺失时取左侧设置，模型采用标准反馈电路和 12 V 电容初态。单份 B 即可使用。要按实测健康 A 定位故障，切到「突发故障诊断」，再确认 A 的健康工况。'
+      '人工判定、波形检测和参数变化分别展示。让 Agent 解释或导出对比报告时会使用界面上所选的 A、B 记录。'
+      '分阶段维护的场景名称为' + '，'.join(
+          f'{key} {name}（{change}）' if change else f'{key} {name}'
+          for key, (name, _, change) in MAINTENANCE.items()
+      ) + '。旧版 Buck_C_19 的 M 编号不同，请按归档与文件名核对。T01 负载突增属于正常工况变化。'
+      'C01 电容量突降、C02 电容 ESR 突增是运行中突变的标定案例，与维护趋势分开。', 'frontend/comparison-view.js')
+entry('parameter-trends', '参数退化监测：选择参数和 CSV 查看辨识趋势折线图',
+      'trend-parameters trend-files trend-all trend-none trend-combined trend-split trend-group trend-local-open trend-local-file trend-local-clear',
       '维护 参数变化 电感 电容 曲线 勾选 CSV 多个文件 趋势图 maintenance parameter trends line charts CSV selection',
-      '在设备基准下方选择「维护分析」。在「参数辨识结果对比」中，展开「显示参数」勾选最多两个参数，默认显示 L 和 C。换图前先取消一项。'
+      '在设备基准下方选择「参数退化监测」。在「参数辨识结果对比」中，展开「显示参数」勾选最多两个参数，默认显示 L 和 C。换图前先取消一项。'
       '「纳入的 CSV」默认勾选当前设备和辨识方法的全部结果，可逐条勾选或全部选中、全部取消。同一 CSV 多次辨识可按时间和记录号区分。'
-      '横轴按辨识时间从早到晚编号，虚线表示已保存的设备基准。悬停、轻触或用方向键查看点值。Δ 表示首末两条估计值的相对变化。'
+      '分图按辨识时间从早到晚编号，虚线表示已保存的设备基准。Δ 表示首末两条估计值的相对变化。'
+      '点「L / C 同图」以首条同时具有有效 L、C 估计的记录为 100%，同图比较保留率，悬停、轻触或用方向键查看 µH 和 µF。可按 M 组及 T 阶段查看已选记录和健康基准。'
+      '「打开趋势 CSV」按行预览本地 stage,L_uH,C_uF 三列趋势表，不写入设备档案或参与阈值检查。'
       '未辨识的 CSV 没有参数结果，忽略或不可辨识的值不连线。趋势图筛选不改变 A/B 波形、解释或导出报告。', 'frontend/comparison-trends.js')
 entry('workspace-commands', '用 DeepSeek 对话操作工作台与发起对比', '',
       '聊天指令 发起对比 最近两次 选择波形 筛选方法 基准 对比报告 自然语言 workspace commands compare by chat',
@@ -74,19 +83,30 @@ entry('baseline-manuals', '知识库手册与阈值 · L / C',
       '设备基准 维护 电感 电容 手册 退化阈值 增长阈值 ESR component manual thresholds',
       '在设备基准下展开知识库手册与阈值，分别选择 L、C 手册，可选料号。只有点击填入标称值才会替换已输入的设备值。'
       'FR-A 容量耐久限值依赖额定电压与初始实测容量。工程预警值须按工况确认，ESR 增长与损耗角正切不同。'
-      '保存基准后，维护分析对勾选的辨识记录检查阈值。支路突变前拟合的参数不用于评估突变后退化。', 'frontend/baseline-manuals.js')
+      '保存基准后，参数退化监测对勾选的辨识记录检查阈值。支路突变前拟合的参数不用于评估突变后退化。', 'frontend/baseline-manuals.js')
 
 entry('baseline-values', '保存当前设备的七项已确认基准', 'baseline-L_uH baseline-rL_ohm baseline-Cw_pF baseline-C_uF baseline-rC_ohm baseline-ESL_nH baseline-Ron_ohm',
       '保存基准 七个值 用户确认 单位 L C rL Cw rC ESL Ron baseline save seven reference',
       '说“保存当前设备基准，L=68 µH、rL=0.22 Ω、Cw=47 pF、C=330 µF、rC=0.12 Ω、ESL=22 nH、Ron=0.065 Ω”。依次设置所给控件，再调用 baseline-save。'
       '完整七项才可首次保存，主电感和输出电容必须大于零，寄生项允许为零。刷新和切换设备后按设备读取；并发冲突时点击 baseline-reload。参数图每行的 baseline 是独立保存的设备值，A、B 取自实际辨识记录。', 'frontend/device-baseline.js')
+entry('fault-library', '突发故障诊断中的故障知识库与元件筛选',
+      'fault-library fault-library-component fault-library-search fault-library-reset fault-library-count fault-library-results fault-library-retry',
+      '按元件分类 选择元件 搜索 编号 名称 旧称 别名 查找 故障机理 元件类型 fault library component filter search',
+      '右栏「波形与辨识结果对比」→「突发故障诊断」→「故障知识库」。连接后端后可直接查阅，无需上传 CSV 或调用模型。'
+      '在「全部元件」选择电容、电感、MOSFET、续流二极管、驱动电路或负载，再按编号、中英文名称、旧称或关键词搜索。'
+      '展开条目可看支持线索、反向证据和核验方法。「重置筛选」恢复完整目录。'
+      'F01–F13 是 13 个故障候选。C01、C02 为电容参数突变对照。T01 负载突增属于工况变化。'
+      'F12 归入驱动电路，F13 归入 MOSFET。元件分类不改变诊断结论。', 'frontend/fault-library.js')
 entry('fault-diagnosis', '对比视图底部的器件故障检测与健康参考对照',
       'fault-panel fault-choose fault-file fault-map fault-time fault-current fault-voltage fault-pwm fault-time_unit fault-current_unit fault-voltage_unit fault-run',
       'MOSFET 开路 短路 电感 电容 二极管 负载突变 故障定位 原因 异常起点 健康波形 fault detection short open healthy reference measured gate',
-      '「器件故障检测」仅在右栏「波形与辨识结果对比」的「故障诊断」底部显示，需先导入待测 CSV。用户要求打开此栏时，切换到对比视图并展开 fault-panel；用户另外选择的健康参考 CSV 与当前导入的待测 CSV 配对。两份记录应具有相同工况、初态，均从启动开始，前五个开关周期应健康。'
+      '「器件故障检测」仅在右栏「波形与辨识结果对比」的「突发故障诊断」底部显示，需先导入待测 CSV。用户要求打开此栏时，切换到对比视图并展开 fault-panel；用户另外选择的健康参考 CSV 与当前导入的待测 CSV 配对。两份记录应具有相同工况、初态，均从启动开始，前五个开关周期应健康。'
       '分别核对时间、绕组电流、输出端电压、实际门极 PWM 四列及单位，点击「对比波形并检测故障」，即可查看异常起点和候选解释。'
+      '查看物理特征，比较异常前后与末段的时间均值、峰峰值、分位纹波、门极平台斜率和恢复情况。对照候选知识卡的支持线索、反向证据和核验方法。'
+      '要让 Agent 复核，选择 A/B 原始波形，确认 A 健康并完成故障检测，再点「让 Agent 解释对比结果」。这会将对比摘要提交给已连接的模型。需要 PANN 证据时，两侧辨识记录的文件和列映射应分别与原波形一致。'
       '可单独使用此功能。PANN 拟合误差和「需复核」评价只反映参数拟合。故障候选来自工况 C 的 PLECS 标定，依赖健康参考特征和异常后数据长度。'
-      '正常负载改变也会引起波形变化；门极驱动丢失与栅源钳低等效时会同时列出。', 'frontend/fault-diagnosis.js')
+      '正常负载改变也会引起波形变化。F12 MOSFET 驱动信号丢失与 F13 MOSFET Vgs 过低在现有记录中无法区分，会同时列出。'
+      'F13 描述预期开通时的候选现象。门极 PWM 只有高低电平，无法读出实际栅源电压。', 'frontend/fault-diagnosis.js')
 entry('identification-panel', '进入参数辨识 / 退出辨识', 'enter-identification leave-identification identification-content identification-form',
       '进入 退出 参数辨识 基本信息 enter leave identification',
       '进入参数辨识打开左侧参数表单和右侧分析区域；退出辨识收起辨识界面。这些按钮切换界面，不等于开始计算或取消已提交的任务。真正计算使用“开始参数辨识”。')
@@ -171,7 +191,7 @@ MAINTENANCE_GUIDE = {
         '普通 PDF 问答最多支持 40 页、提取文本 24000 字符。长手册可只导出相关页，扫描页或曲线可附截图。若要整理手册供项目复用，在同一菜单选“用 OpenAI 整理手册并存入共享知识库”；'
         '选择 PDF 即启动共享导入，需后端已连接 OpenAI。在聊天框上方查看手册导入进度和保存结果；× 可收起该记录。'
         '需要拟合前检查时，切换右栏到“波形与辨识结果”，在“波形观测”旁点“分析波形”。可疑波形会打开对比页供排查，检查本身不会启动训练。'
-        '3. 在右侧对比页按入口操作。两种分析共用设备基准参数。「维护分析」默认显示 L 和 C 折线图，可在“显示参数”勾选最多两个参数，在“纳入的 CSV”选择辨识记录。解释和报告仍使用 A/B。「故障诊断」用当前待测 CSV 直接检测时，在该页底部展开“器件故障检测”，点“选择健康参考 CSV”。'
+        '3. 在右侧对比页按入口操作。两种分析共用设备基准参数。「参数退化监测」默认显示 L 和 C 折线图，可在“显示参数”勾选最多两个参数，在“纳入的 CSV”选择辨识记录。解释和报告仍使用 A/B。「突发故障诊断」用当前待测 CSV 直接检测时，在该页底部展开“器件故障检测”，点“选择健康参考 CSV”。'
         '两份记录须同电路、同初态、同工况，从启动开始，有实际门极 PWM 和故障前健康波形。核对健康参考的四列及单位，点“对比波形并检测故障”查看异常时刻和候选原因。'
         '4. 需要对比解释或报告时，在上方选本设备的“参考波形 A”和“待测波形 B”，或选同一辨识方法的两条结果。'
         '要把 A/B 的故障检测结论用于对比，选两份含实际 PWM 的原始 CSV，核实并勾选 A 健康且初态、工况相同后，点“检测波形差异原因”。'
@@ -187,7 +207,7 @@ MAINTENANCE_GUIDE = {
         'Chat PDF attachments support up to 40 pages and 24,000 extracted characters. Export the relevant pages from a longer manual, or attach screenshots of scanned pages and plots. For project-wide reuse choose Import manual into shared knowledge base with OpenAI in the same menu. '
         'Selecting the PDF starts the shared import and requires an OpenAI connection on the backend. Follow Manual import progress above the input. The × hides that record. '
         'For a pre-fit check, switch the right panel to Waveforms & results and click Analyze waveform beside the waveform heading. A suspected issue opens the comparison view for investigation. The check does not start training. '
-        '3. Both views share the device baseline. Maintenance plots L and C by default. Use Parameters to choose up to two charts and CSV selection to include runs. Reports and explanations still use A/B. In Fault Diagnosis, to check the currently imported subject, open Component fault detection at the bottom of that view and click Choose healthy reference CSV. '
+        '3. Both views share the device baseline. Degradation Monitoring plots L and C by default. Use Parameters to choose up to two charts and CSV selection to include runs. Reports and explanations still use A/B. In Fault Diagnosis, to check the currently imported subject, open Component fault detection at the bottom of that view and click Choose healthy reference CSV. '
         'Both runs must match in circuit, initial state and operating conditions, start at power-up and contain measured gate PWM and healthy pre-event samples. '
         'Check the four reference columns and units, then click Compare waveforms and detect faults to see the estimated onset and candidate causes. '
         '4. For an explanation or report, select Reference waveform A and Test waveform B above, or two identification results for the same method. '
@@ -197,11 +217,11 @@ MAINTENANCE_GUIDE = {
     ),
 }
 
-entry('maintenance-guide', '维护分析与故障诊断：CSV、手册与操作步骤', 'open-maintenance open-fault-diagnosis',
-      '维护指南 上传CSV 分析厂家手册 步骤 maintenance walkthrough manual fault analysis', MAINTENANCE_GUIDE['zh'], 'frontend/comparison-view.js')
+entry('maintenance-guide', '参数退化监测与突发故障诊断：CSV、手册与操作步骤', 'open-maintenance open-fault-diagnosis',
+      '维护指南 维护分析 故障诊断 上传CSV 分析厂家手册 步骤 maintenance walkthrough manual fault analysis', MAINTENANCE_GUIDE['zh'], 'frontend/comparison-view.js')
 entry('chat', 'AI 实验助手：输入、发送与快捷提问', 'chat-input send-chat chat-form chat-context chat-mode',
-      '提问 发送 快捷 理解我的仿真波形 分析误差 规划下一步 维护分析 故障诊断 chat send prompt maintenance fault analysis',
-      '发送键左侧的聊天模型菜单可选择 DeepSeek 或 GPT-6.1 Terra。从下一条消息起使用所选模型，浏览器按后端地址记住选择。输入最多4000字符；发送箭头或Enter提交，Shift+Enter换行。欢迎区前两个快捷问题直接发送给助手。“维护分析”和“故障诊断”分别打开参数退化和故障检测视图；会话忙时仍可进入，待当前任务结束后在同一设备和会话的对比页发送一份操作指南；空闲且已连接时直接发送；从故障诊断进入且已导入待测数据时会展开器件故障检测。上下文标签表示关联数据。工具由Agent按问题与已有证据选择，不强制检索；执行辨识、改参数、仿真须依据明确请求。')
+      '提问 发送 快捷 理解我的仿真波形 分析误差 规划下一步 维护分析 参数退化监测 故障诊断 突发故障诊断 chat send prompt maintenance fault analysis',
+      '发送键左侧的聊天模型菜单可选择 DeepSeek 或 GPT-6.1 Terra。从下一条消息起使用所选模型，浏览器按后端地址记住选择。输入最多4000字符；发送箭头或Enter提交，Shift+Enter换行。欢迎区前两个快捷问题直接发送给助手。“参数退化监测”和“突发故障诊断”分别打开参数退化和故障检测视图；会话忙时仍可进入，待当前任务结束后在同一设备和会话的对比页发送一份操作指南；空闲且已连接时直接发送；从突发故障诊断进入且已导入待测数据时会展开器件故障检测。上下文标签表示关联数据。工具由Agent按问题与已有证据选择，不强制检索；执行辨识、改参数、仿真须依据明确请求。')
 entry('reasoning', '回答模式：快速 / 思考', 'reasoning-mode',
       '快速模式 思考模式 reasoning thinking fast low high',
       '默认使用思考模式。DeepSeek 快速模式关闭思考，思考模式开启思考。GPT-6.1 Terra 快速模式使用轻度推理（low），思考模式使用高强度推理（high）。都可使用同一工具目录，应用不限制每条回答的耗时、费用和模型调用次数，输出长度由模型服务决定。不是计算方法，也不会切换PANN/积分。模式随会话保存。费用元数据保留在会话记录中，不在回答下方展示；它是本轮本地USD估算，不是DeepSeek账户账单或每日花费，不能与平台显示的人民币金额直接比较。完整响应按服务商返回的用量估算费用；DeepSeek 默认采用对应模型高峰价格，Terra 使用 OpenAI 标准价格，缓存输入单独计价。')
@@ -238,9 +258,9 @@ entry('result-library', '参数辨识结果卡片与历史结果下拉', 'result
 entry('result-parameters', '预测电感、电容与负载电阻', 'result-l result-c result-r r-label result-badge result-notes',
       '预测电感 预测电容 负载 结果 标签 L C R parameters result badge',
       'L显示μH，C显示μF，R显示Ω。LC模式R是已知固定输入，不是预测；LCR才估计R。结果标签是应用规则判断，不是参数准确性的证明。需要真值对照、拟合/稳定性细项分别判断，不能仅凭绿色标签下结论。')
-entry('truth', '参数真值对照与计算相对误差', 'truth-comparison truth-l truth-c calculate-parameter-error parameter-error-values',
-      '真实电感 真实电容 真值 相对误差 truth relative error',
-      '先有选中辨识结果，再填正的真实L(μH)与C(μF)，点计算相对误差；两者均需提供。公式为|预测−真值|/真值×100%。仅用于当前结果评价并随记录保存，不参与训练、不改变估计参数。修改真值后需重新计算，不能凭文件名补造真值。')
+entry('truth', '参数真值对照与计算相对误差', 'truth-comparison truth-l truth-c truth-rl truth-cw truth-rc truth-esl truth-ron truth-r calculate-parameter-error parameter-error-values',
+      '真实电感 真实电容 寄生参数真值 相对误差 truth relative error',
+      '打开已完成的辨识结果。理想模型填写真实 L (μH) 和 C (μF)。非理想模型按此次结果的待辨识项提供输入框，包括弱可辨识项，可填写其中一项或多项。绕组电阻 rL、电容 ESR rC、开关导通电阻 Ron 和待估负载 R 用 Ω，绕组并联电容 Cw 用 pF，串联电感 ESL 用 nH。点击计算相对误差，逐项按 |估计值−真值|/真值×100% 对照。寄生参数真值为 0 时百分比无定义。真值随当前结果保存，仅用于拟合完成后的对照，修改后需重新计算。', 'frontend/truth-comparison.js')
 entry('assessment', '留出误差与结果分项判断', 'validation rmse-i rmse-v result-assessment waveform-assessment solver-assessment-label training-assessment circuitfit-evidence accuracy-assessment',
       '波形拟合 求解情况 多起点 训练稳定性 参数准确性 留出 RMSE NRMSE assessment solver validation',
       '留出电流RMSE单位A、电压RMSE单位V，是预测对同记录后段测量的偏差。CircuitFit 的“求解情况”显示选中的优化起点和达到相近训练误差的起点数。至少两个独立起点达到相近训练误差时，可比较这些解的 L、C 相对极差（极差除以均值）。PANN 单独显示训练稳定性。波形拟合门槛为5%，参数准确性还需真值对照。')

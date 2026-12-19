@@ -202,6 +202,12 @@ class ConfigurationAssets(StrictModel):
 class AnalysisChanges(StrictModel):
     truth_L_H: float | None = Field(default=None, strict=True, gt=0, le=1e30)
     truth_C_F: float | None = Field(default=None, strict=True, gt=0, le=1e30)
+    truth_rL_ohm: float | None = Field(default=None, strict=True, ge=0, le=1e30)
+    truth_Cw_F: float | None = Field(default=None, strict=True, ge=0, le=1e30)
+    truth_rC_ohm: float | None = Field(default=None, strict=True, ge=0, le=1e30)
+    truth_ESL_H: float | None = Field(default=None, strict=True, ge=0, le=1e30)
+    truth_Ron_ohm: float | None = Field(default=None, strict=True, ge=0, le=1e30)
+    truth_R_ohm: float | None = Field(default=None, strict=True, gt=0, le=1e30)
     reference_csv_id: str | None = Field(default=None, max_length=160)
     reference_confirmed: bool | None = Field(default=None, strict=True)
     calculate_error: bool | None = Field(default=None, strict=True)
@@ -291,10 +297,36 @@ class ChatMessage(StrictModel):
         return self
 
 
-class ChatGroundTruth(StrictModel):
+PositiveReference = Annotated[float | None, Field(gt=0, le=1e30, exclude_if=lambda v: v is None)]
+ParasiticReference = Annotated[float | None, Field(ge=0, le=1e30, exclude_if=lambda v: v is None)]
+
+
+class ParameterTruth(StrictModel):
+    L_H: PositiveReference = None
+    C_F: PositiveReference = None
+    R_ohm: PositiveReference = None
+    rL_ohm: ParasiticReference = None
+    Cw_F: ParasiticReference = None
+    rC_ohm: ParasiticReference = None
+    ESL_H: ParasiticReference = None
+    Ron_ohm: ParasiticReference = None
+
+    def references(self):
+        return self.model_dump(exclude={"result_id"}, exclude_none=True)
+
+    def check_mode(self, mode, include_parasitics):
+        if mode not in ("FULL_STAGE", "LC_RL_RC") and not include_parasitics and (self.L_H is None or self.C_F is None):
+            raise ValueError("Provide both L and C ground truth for an ideal model.")
+
+    @model_validator(mode="after")
+    def supplied_reference(self):
+        if not self.references():
+            raise ValueError("Enter a ground-truth value for at least one parameter.")
+        return self
+
+
+class ChatGroundTruth(ParameterTruth):
     result_id: str = Field(min_length=1, max_length=128)
-    L_H: float = Field(gt=0, le=1e30)
-    C_F: float = Field(gt=0, le=1e30)
 
 
 class ExperimentDataset(StrictModel):
@@ -517,4 +549,6 @@ class ChatRequest(StrictModel):
             raise ValueError("Conversation retrieval exceeds the 8 million character request limit.")
         if self.ground_truth and self.ground_truth.result_id != self.result_id:
             raise ValueError("Ground truth must belong to the requested result.")
+        if self.ground_truth:
+            self.ground_truth.check_mode(self.options.mode, self.options.include_parasitics)
         return self

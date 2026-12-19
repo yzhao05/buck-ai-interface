@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
-from backend import main
+from backend import archive, main
 
 
 @pytest.fixture
@@ -41,6 +41,34 @@ def test_copy_keeps_source_and_isolates_owners_without_training(experiment):
     client.delete(f"/api/datasets/{copy['dataset']['dataset_id']}", headers=target)
     assert client.get(f"/api/jobs/{job_id}").status_code == 200
     assert client.get(f"/api/datasets/{dataset['dataset_id']}").status_code == 200
+
+
+def test_analysis_copy_archives_device_csv_before_first_sync(experiment, monkeypatch, tmp_path):
+    client, dataset, job_id, calls = experiment
+    monkeypatch.setattr(archive, "store", archive.ArchiveStore(tmp_path))
+    headers = {"X-Archive-Key": "a" * 64}
+    original = client.get(f"/api/datasets/{dataset['dataset_id']}/csv").content
+    reply = client.post(f"/api/jobs/{job_id}/analysis-copy", headers=headers, json={"device": "bench"})
+    assert reply.status_code == 200
+    copied = reply.json()
+
+    # Restart before any browser metadata or file sync can repair the copy.
+    main.jobs.clear()
+    main.datasets.clear()
+    monkeypatch.setattr(archive, "store", archive.ArchiveStore(tmp_path))
+    inventory = client.get("/api/archive/csv-inventory", headers=headers).json()["conversations"]
+    record = next(item for item in inventory if item["id"] == copied["session_id"])
+    upload, = record["uploads"]
+    assert upload["device"] == "bench"
+    assert upload["sha256"] == dataset["sha256"]
+    assert upload["filename"] == dataset["filename"]
+    source = dict(conversation_id=record["id"], epoch=record["file_epoch"],
+                  sha256=upload["sha256"], filename=upload["filename"])
+    target = {**headers, "X-Session-ID": str(uuid.uuid4())}
+    restored = client.post("/api/datasets/from-archive", headers=target, json=source)
+    assert restored.status_code == 200
+    assert client.get(f"/api/datasets/{restored.json()['dataset_id']}/csv", headers=target).content == original
+    assert len(calls) == 1
 
 
 def test_copy_rejects_foreign_pending_and_missing_data(experiment):

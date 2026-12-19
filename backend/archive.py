@@ -9,10 +9,11 @@ import os
 import re
 import sqlite3
 import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Annotated, Literal
-from uuid import UUID
+from typing import Annotated, Literal, NamedTuple
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, File, Header, HTTPException, UploadFile
 from fastapi.responses import Response
@@ -38,6 +39,12 @@ class SavedMessage(StrictModel):
 
 
 DeviceName = Annotated[str, Field(max_length=100)]
+
+
+class CsvSource(NamedTuple):
+    conversation_id: str
+    epoch: int
+    browser_backup: bool = False
 
 
 class DeviceWave(StrictModel):
@@ -192,7 +199,7 @@ class ArchiveStore:
                           "valid":valid, "verified":verify})
         return files
 
-    def merge(self, owner, incoming, verify=True):
+    def merge(self, owner, incoming, verify=True, clear_from=None):
         identifier = incoming["id"]
         if len(json.dumps(incoming, ensure_ascii=False).encode()) > 8*1024*1024:
             raise HTTPException(413, "Conversation archive exceeds 8 MB")
@@ -201,6 +208,15 @@ class ArchiveStore:
             row = db.execute("SELECT * FROM conversations WHERE owner=? AND id=?",(owner,identifier)).fetchone()
             if row and row["deleted"]: return {"deleted":True,"id":identifier}
             previous = json.loads(row["payload"]) if row else incoming
+            if clear_from is not None and row:
+                # A page showing a default-only chat may not have seen a
+                # named upload from another tab. Decide inside the write lock.
+                if previous.get("file_epoch", 0) != clear_from:
+                    raise HTTPException(409, "Archive changed; synchronize again")
+                catalog = previous.get("device_catalog", {})
+                if (catalog.get("names") or any(w.get("device") for w in catalog.get("waves", []))
+                        or (previous.get("attachment") or {}).get("device")):
+                    incoming = dict(incoming, file_epoch=clear_from)
             # Stable tie-break avoids oscillation for identical client timestamps.
             def version(r):
                 meta = {k:r.get(k) for k in ("draft","fields","attachment")}
@@ -255,26 +271,96 @@ class ArchiveStore:
             db.execute("INSERT OR REPLACE INTO conversations VALUES(?,?,1,NULL)",(owner,identifier))
             db.execute("DELETE FROM files WHERE owner=? AND id=?",(owner,identifier))
 
-    def save_file(self, owner, identifier, epoch, sha, filename, raw):
-        if not raw or len(raw)>MAX_BYTES or hashlib.sha256(raw).hexdigest()!=sha:
-            raise HTTPException(422,"CSV checksum or size is invalid")
+    def save_file(self, owner, identifier, epoch, sha, filename, raw, *, initialize=False, device=None):
+        with self.stage_file(owner, identifier, epoch, sha, filename, raw,
+                             initialize=initialize, device=device) as (_, wave):
+            return wave
+
+    @contextmanager
+    def checked_source(self, owner, copy_source, sha):
+        """Keep the source generation valid until the parsed dataset is published."""
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
+            if copy_source:
+                # Parsing can take seconds. A clear/delete committed in that
+                # interval must win for temporary and durable imports alike.
+                source_id, source_epoch, backup = copy_source
+                # A verified browser backup may be the only copy. Permit a
+                # not-yet-synced source, but always honor a clear or tombstone.
+                generation = self.file_generation(db, owner, source_id, allow_missing=backup)
+                if generation and (generation["deleted"] or generation["epoch"] != source_epoch):
+                    raise HTTPException(410, "Archived CSV was cleared or deleted")
+                if not backup and not db.execute("SELECT 1 FROM files WHERE owner=? AND id=? AND epoch=? AND sha=?",
+                                                 (owner, source_id, source_epoch, sha)).fetchone():
+                    raise HTTPException(404, "Archived CSV not found")
+            yield db
+
+    @contextmanager
+    def stage_file(self, owner, identifier, epoch, sha, filename, raw, *, initialize=False,
+                   device=None, copy_source=None):
+        """Roll back the whole file write if the caller cannot accept the dataset."""
+        if not raw or len(raw)>MAX_BYTES or hashlib.sha256(raw).hexdigest()!=sha:
+            raise HTTPException(422,"CSV checksum or size is invalid")
+        with self.checked_source(owner, copy_source, sha) as db:
             row = db.execute("SELECT * FROM conversations WHERE owner=? AND id=?",(owner,identifier)).fetchone()
-            if not row or row["deleted"] or json.loads(row["payload"])["file_epoch"]!=epoch:
-                raise HTTPException(409,"Archive changed; synchronize again")
+            # A new chat can import a CSV before its first metadata sync.
+            if row is None and initialize:
+                fields = {"device-workspace-value": device} if device else {}
+                record = SavedConversation(id=identifier, updated=0, file_epoch=epoch, fields=fields).model_dump(mode="json")
+            else:
+                record = json.loads(row["payload"]) if row and not row["deleted"] else None
+                if not record or record.get("file_epoch", 0) != epoch:
+                    raise HTTPException(409,"Archive changed; synchronize again")
             used = db.execute("SELECT COALESCE(SUM(length(raw)),0) FROM files WHERE owner=? AND NOT(id=? AND sha=?)",(owner,identifier,sha)).fetchone()[0]
             if used+len(raw)>int(os.getenv("ARCHIVE_MAX_BYTES",str(512*1024*1024))):
                 raise HTTPException(507,"Backend archive storage quota exceeded")
+            # Store the device and the original bytes together, even if the tab
+            # closes before mapping or the next conversation sync. Legacy file
+            # repairs already have ownership metadata and must not reassign it.
+            wave = None
+            if device is not None:
+                catalog = record.setdefault("device_catalog", {})
+                waves = catalog.setdefault("waves", [])
+                wave = next((w for w in waves if w.get("epoch", 0) == epoch and w.get("device", "") == device
+                             and w["sha256"] == sha and w["filename"] == filename and not w.get("mapping")), None)
+                if wave is None:
+                    wave = DeviceWave(id=uuid4(), created=int(time.time()*1000), epoch=epoch,
+                                      device=device, filename=filename, sha256=sha).model_dump(mode="json")
+                    waves.append(wave)
+                    if device and device not in catalog.setdefault("names", []):
+                        catalog["names"].append(device)
+                    record["updated"] = max(record["updated"], wave["created"])
+            if row is None or device is not None:
+                encoded = json.dumps(record, ensure_ascii=False)
+                if len(encoded.encode()) > 8*1024*1024:
+                    raise HTTPException(413, "Conversation archive is full; start a new conversation")
+                db.execute("INSERT OR REPLACE INTO conversations VALUES(?,?,0,?)", (owner, identifier, encoded))
             db.execute("INSERT OR REPLACE INTO files VALUES(?,?,?,?,?,?)",(owner,identifier,epoch,sha,filename[:150],raw))
+            yield db, wave
 
     @staticmethod
-    def file_generation(db, owner, identifier):
+    def file_generation(db, owner, identifier, *, allow_missing=False):
         row = db.execute("""SELECT deleted, coalesce(json_extract(payload,'$.file_epoch'),0) AS epoch
                             FROM conversations WHERE owner=? AND id=?""", (owner, identifier)).fetchone()
         if row is None:
+            if allow_missing:
+                return None
             raise HTTPException(404, "Archive conversation not found")
         return {"deleted": bool(row["deleted"]), "epoch": row["epoch"]}
+
+    def confirmed_uploads(self, candidates):
+        """Find local CSV parses whose bytes have since been synced to their own vault."""
+        if not candidates:
+            return set()
+        # Files are checksum-verified on insert and removed on clear/delete.
+        # Probe the primary key without loading the waveform blobs into memory.
+        try:
+            with self.connect() as db:
+                return {key for key, identity in candidates.items() if db.execute(
+                    "SELECT 1 FROM files WHERE owner=? AND id=? AND sha=?", identity).fetchone()}
+        except (sqlite3.Error, OSError):
+            # An unavailable archive is not proof of a second copy.
+            return set()
 
     def file(self, owner, identifier, sha, epoch=None):
         with self.connect() as db:
@@ -360,11 +446,12 @@ def get_conversation(identifier: UUID, verify: bool = True, account=Depends(owne
 
 
 @router.post("/conversations/{identifier}")
-def merge_conversation(identifier: UUID, body: SavedConversation, verify: bool = True, account=Depends(owner)):
+def merge_conversation(identifier: UUID, body: SavedConversation, verify: bool = True, account=Depends(owner),
+                       clear_from: int | None = None):
     if identifier != body.id: raise HTTPException(422,"Conversation ID mismatch")
     log_memory('before_archive_merge')
     try:
-        return store.merge(account,body.model_dump(mode="json"),verify=verify)
+        return store.merge(account,body.model_dump(mode="json"),verify=verify,clear_from=clear_from)
     finally:
         log_memory('after_archive_merge')
 

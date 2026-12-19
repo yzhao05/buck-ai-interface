@@ -221,7 +221,9 @@ def test_files_must_come_from_current_private_catalog(section,key,kind):
     with pytest.raises(ValueError):validate_structure(req,p,{})
 
 
-@pytest.mark.parametrize('key,value',[('truth_L_H',.001),('truth_C_F',.002),('truth_L_H',None),('reference_confirmed',True),('calculate_error',True)])
+@pytest.mark.parametrize('key,value',[('truth_L_H',.001),('truth_C_F',.002),('truth_L_H',None),
+    ('truth_rL_ohm',.22),('truth_rC_ohm',0),('truth_Cw_F',47e-12),('truth_ESL_H',22e-9),
+    ('truth_Ron_ohm',None),('truth_R_ohm',6),('reference_confirmed',True),('calculate_error',True)])
 def test_analysis_options(key,value):
     req=request('我确认同一实验同一工况，设置 '+key+' 为 '+str(value)+' 并计算误差')
     p=ConfigureIdentification(open_panel=False,start_after_apply=False,changes={},analysis={key:value},evidence={'analysis.'+key:req.message})

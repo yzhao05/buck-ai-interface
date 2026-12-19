@@ -114,7 +114,7 @@ function fixture(name, header) {
     }
     if (await page.locator('html').getAttribute('lang') !== 'en') await page.locator('#language-toggle').click();
     assert(!/[\u4e00-\u9fff]/.test(await page.locator('#fault-panel').textContent()));
-    if(!live) assert((await result.textContent()).includes('MOSFET channel fails to conduct'));
+    if(!live) assert((await result.textContent()).includes('MOSFET Fails to Turn On / Loss of MOSFET Gate Drive'));
     await page.locator('#fault-current_unit').selectOption('mA');
     assert(await result.isHidden());
     if (!live) {
