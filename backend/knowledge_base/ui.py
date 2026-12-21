@@ -49,13 +49,13 @@ entry('device-workspace', '导入波形下方的设备工作区',
       '点击工作区右侧的 × 并确认可从列表删除工作区，历史 CSV、辨识结果和基准保留。重新输入原名并按 Enter 可恢复，默认工作区请留空。仅剩默认工作区时无法删除。'
       '输入设备名称后直接打开列表也会选用该名称。托管页面从同一私有归档恢复已同步的设备；刷新时先恢复当前会话，其余设备随后补入下拉列表。切换设备后，可点「加载上次波形」恢复该设备最近的 CSV。之后上传的 CSV 和完成的辨识归入所选设备。没有设备标记的旧记录归入默认工作区。', 'frontend/device-workspaces.js')
 entry('device-comparison', '波形与辨识结果对比：选择参考与待测记录',
-      'comparison-mode compare-maintenance compare-fault baseline-save baseline-reload compare-method compare-wave-a compare-wave-b compare-run-a compare-run-b compare-reference-source compare-healthy-reference compare-diagnose compare-conclusion compare-explain compare-export compare-pdf compare-json',
+      'comparison-mode compare-maintenance compare-fault baseline-save baseline-reload compare-method compare-wave-a compare-wave-b compare-run-a compare-run-b compare-reference-source compare-healthy-reference compare-use-agent compare-diagnose compare-conclusion compare-explain compare-export compare-pdf compare-json',
       '两次结果对比 设备 波形叠加 参数趋势 健康 感性容性衰退 器件短路 开路 人工判定 解释 导出 comparison waveform overlay results',
       '点击右栏标题旁的下箭头，选择「波形与辨识结果对比」。选择「参数退化监测」查看基准与退化，或选「突发故障诊断」检查波形与器件故障。切换入口会清空人工判定和健康确认。在当前设备的记录里选参考 A 和待测 B，查看测量波形叠加、两次辨识的参数值与状态。'
       '两种分析共用上方的「设备基准参数」。切换时保留基准框和未保存的输入，可保存当前设备已确认的 L、rL、Cw、C、rC、ESL 和 Ron。七项填齐后点击「保存基准参数」，切回同一设备可查看或更新。'
       '波形选择框下分别列出 A、B 可绘制的信号及数量。电感电流、输出电压和实际门极 PWM 按信号类型对齐。只有一侧含某个信号时，这张图只画该侧并标明「仅 A」或「仅 B」。'
       '参数退化监测显示参数趋势折线图，突发故障诊断按设备基准、A、B 展示各参数。结果标题右侧可选择辨识方法。PANN 七参数选择使用全部留空、实际门极 PWM 的完整功率级结果，按 CSV 内容和信号映射关联两侧波形。'
-      '确认波形 A 为相同初态和工况的健康参考后，可用两份记录的实际门极、电流和电压检测变化，并查看候选原因。'
+      '确认波形 A 为相同初态和工况的健康参考后，可用两份记录的实际门极、电流和电压检测变化，并查看候选原因。可手动启用 DeepSeek 参与判断，保留 Python 初判。'
       '在「对比结论」将参考波形来源设为 auto：已保存七参数时，用待测 B 从上电开始的实际 PWM 生成七参数模型参考，显示预测与实测绕组电流、端电压及时间加权 RMSE。Vin、固定负载和频率取匹配 B 的选中辨识记录，缺失时取左侧设置，模型采用标准反馈电路和 12 V 电容初态。单份 B 即可使用。要按实测健康 A 定位故障，切到「突发故障诊断」，再确认 A 的健康工况。'
       '人工判定、波形检测和参数变化分别展示。让 Agent 解释或导出对比报告时会使用界面上所选的 A、B 记录。'
       '分阶段维护的场景名称为' + '，'.join(
@@ -98,12 +98,15 @@ entry('fault-library', '突发故障诊断中的故障知识库与元件筛选',
       'F01–F13 是 13 个故障候选。C01、C02 为电容参数突变对照。T01 负载突增属于工况变化。'
       'F12 归入驱动电路，F13 归入 MOSFET。元件分类不改变诊断结论。', 'frontend/fault-library.js')
 entry('fault-diagnosis', '对比视图底部的器件故障检测与健康参考对照',
-      'fault-panel fault-choose fault-file fault-map fault-time fault-current fault-voltage fault-pwm fault-time_unit fault-current_unit fault-voltage_unit fault-run',
+      'fault-panel fault-choose fault-file fault-map fault-time fault-current fault-voltage fault-pwm fault-time_unit fault-current_unit fault-voltage_unit fault-use-agent fault-run',
       'MOSFET 开路 短路 电感 电容 二极管 负载突变 故障定位 原因 异常起点 健康波形 fault detection short open healthy reference measured gate',
       '「器件故障检测」仅在右栏「波形与辨识结果对比」的「突发故障诊断」底部显示，需先导入待测 CSV。用户要求打开此栏时，切换到对比视图并展开 fault-panel；用户另外选择的健康参考 CSV 与当前导入的待测 CSV 配对。两份记录应具有相同工况、初态，均从启动开始，前五个开关周期应健康。'
       '分别核对时间、绕组电流、输出端电压、实际门极 PWM 四列及单位，点击「对比波形并检测故障」，即可查看异常起点和候选解释。'
       '查看物理特征，比较异常前后与末段的时间均值、峰峰值、分位纹波、门极平台斜率和恢复情况。对照候选知识卡的支持线索、反向证据和核验方法。'
-      '要让 Agent 复核，选择 A/B 原始波形，确认 A 健康并完成故障检测，再点「让 Agent 解释对比结果」。这会将对比摘要提交给已连接的模型。需要 PANN 证据时，两侧辨识记录的文件和列映射应分别与原波形一致。'
+      '若采样和窗口足够，候选卡还会列出端口拟合比值、归一化电压跳变或高低电平斜率差比。端口拟合不等同于器件实测。'
+      '区分电容开路和接触不良时，检查参考负载、开路条件覆盖比例和局部回落次数。区分线圈短路与降感时，比较前后两个窗口的斜率衰减和基波同相分量变化。'
+      '在任一入口手动启用 DeepSeek 后再检测，模型可查看候选、波形特征、匹配的 PANN 参数变化，检索故障知识、手册和历史案例，追加计算并给出判断或保留不确定性。无法完成时保留 Python 初判。'
+      '另可在 A/B 对比后点「让 Agent 解释对比结果」，把对比摘要提交给已连接的模型。需要 PANN 证据时，两侧辨识记录的文件和列映射应分别与原波形一致。'
       '可单独使用此功能。PANN 拟合误差和「需复核」评价只反映参数拟合。故障候选来自工况 C 的 PLECS 标定，依赖健康参考特征和异常后数据长度。'
       '正常负载改变也会引起波形变化。F12 MOSFET 驱动信号丢失与 F13 MOSFET Vgs 过低在现有记录中无法区分，会同时列出。'
       'F13 描述预期开通时的候选现象。门极 PWM 只有高低电平，无法读出实际栅源电压。', 'frontend/fault-diagnosis.js')

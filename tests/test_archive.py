@@ -56,6 +56,24 @@ def test_device_baseline_is_complete_private_and_versioned(client):
     assert client.post(url, params=device, json={"revision":1,"parameters":revised}).json() == {"revision":2,"parameters":revised}
 
 
+def test_baseline_json_transport_shares_records_and_revision_guard(client):
+    read, save = "/api/archive/baselines/read", "/api/archive/baselines/save"
+    original = "/api/archive/device-baseline"
+    device = {"device": "maintainance & 测试"}
+    values = dict(L_uH=82, rL_ohm=.31, Cw_pF=39, C_uF=470, rC_ohm=.18, ESL_nH=18, Ron_ohm=0)
+    update = dict(device, revision=0, parameters=values)
+    assert client.post(read, json={}).status_code == 422
+    assert client.post(read, json=device, headers={"X-Archive-Key": "bad"}).status_code == 400
+    assert client.post(save, json=update).json() == dict(revision=1, parameters=values)
+    assert client.post(save, json=update).status_code == 409
+    assert client.get(original, params=device).json()["parameters"] == values
+    assert client.get(original).json()["parameters"] is None
+    assert client.post(read, json=device, headers={"X-Archive-Key": "b"*64}).json()["parameters"] is None
+    revised = dict(values, C_uF=473.25)
+    response = client.post(original, params=device, json=dict(revision=1, parameters=revised))
+    assert client.post(read, json=device).json() == response.json() == dict(revision=2, parameters=revised)
+
+
 def test_csv_inventory_tracks_uploads_without_results_and_respects_clear(client):
     url = "/api/archive/csv-inventory"
     record_data = record()
@@ -77,6 +95,40 @@ def test_csv_inventory_tracks_uploads_without_results_and_respects_clear(client)
     assert row["file_epoch"] == 1 and row["files"] == row["uploads"] == []
     client.delete(conversation)
     assert client.get(url).json()["conversations"][0]["deleted"]
+
+
+def test_workspace_inventory_and_archive_reads(client, monkeypatch):
+    import json
+    # Reopening an archive allocates real slots in the shared, bounded CSV cache.
+    monkeypatch.setattr(main, "datasets", main.OrderedDict())
+    source = record()
+    path = "/api/archive/conversations/"+source["id"]
+    assert client.post(path, json=source).is_success
+    owner = archive.owner("a"*64)
+    def upload(device, name, value):
+        raw = b"time,iL,vo\n" + b"".join(f"{i},{value},12\n".encode() for i in range(50))
+        sha = hashlib.sha256(raw).hexdigest()
+        archive.store.save_file(owner,source["id"],0,sha,name,raw,device=device)
+        return sha
+    sha = upload("A","A.csv",1)
+    upload("B","alias.csv",1)
+    only_b = upload("B","A.csv",2)
+    upload("","default.csv",3)
+    for device, expected in [("A",["A.csv"]),("B",["A.csv","alias.csv"]),("",["default.csv"]),("C",[])]:
+        row, = client.get("/api/archive/csv-inventory",params={"device":device}).json()["conversations"]
+        for key in ["files","uploads"]:
+            assert sorted(item["filename"] for item in row[key]) == expected
+    client.headers["X-Session-ID"] = str(uuid.uuid4())
+    mapping = archive.Mapping(time="time",current="iL",voltage="vo").model_dump_json()
+    for device, expected in [("A",200),("C",404),("",404)]:
+        ref = dict(conversation_id=source["id"],epoch=0,sha256=sha,filename="A.csv",source_device=device)
+        assert client.post("/api/comparisons/waveform",data=dict(mapping=mapping,source=json.dumps(ref))).status_code == expected
+        assert client.post("/api/datasets/from-archive",json=ref).status_code == expected
+    assert client.post("/api/datasets/from-archive",json=dict(ref,source_device="A",copy_epoch=0,device="B")).status_code == 422
+    # Older clients omit source_device, but they still specify the target on copy.
+    legacy = dict(conversation_id=source["id"], epoch=0, sha256=only_b, filename="A.csv", copy_epoch=0)
+    assert client.post("/api/datasets/from-archive", json=dict(legacy,device="A")).status_code == 404
+    assert client.post("/api/datasets/from-archive", json=dict(legacy,device="B")).is_success
 
 
 def test_incremental_versions_cover_metadata_files_and_tombstones(client):
@@ -301,6 +353,34 @@ def test_direct_upload_respects_quota_clear_delete_and_invalid_key(client, monke
     assert client.get(path).json()["deleted"]
 
 
+def test_comparison_reads_owned_archive_without_restoring_dataset(client):
+    assert client.get("/api/health").json()["archive_comparison"]
+    source, viewer = record(), record()
+    url = "/api/archive/conversations/" + source["id"]
+    assert client.post(url, json=source).is_success
+    raw = b"time,iL,vo\n" + b"".join(f"{i},1,12\n".encode() for i in range(50))
+    sha = hashlib.sha256(raw).hexdigest()
+    assert client.post(url+"/files/"+sha+"?epoch=0", files={"file":("test.csv", raw)}).is_success
+    ref = dict(conversation_id=source["id"], epoch=0, sha256=sha, filename="test.csv")
+    client.headers["X-Session-ID"] = viewer["id"]
+    endpoint = "/api/comparisons/waveform"
+    mapping = archive.Mapping(time="time", current="iL", voltage="vo").model_dump_json()
+    import json
+    data = {"mapping":mapping, "source":json.dumps(ref)}
+    result = client.post(endpoint, data=data)
+    assert result.is_success and result.json()["rows"] == 50
+    assert not any(entry["owner"] == viewer["id"] for entry in main.datasets.values())
+    assert client.get("/api/archive/conversations/"+viewer["id"]).status_code == 404
+    assert client.post(endpoint, data=data, headers={"X-Archive-Key":"b"*64}).status_code == 404
+    assert client.post(endpoint, data=data, headers={"X-Archive-Key":""}).status_code == 400
+    assert client.post(endpoint, data=data, files={"file":("test.csv",raw)}).status_code == 422
+    assert client.post(endpoint, data={"mapping":mapping}).status_code == 422
+    for change, status in [({"epoch":1},404), ({"sha256":"f"*64},404), ({"copy_epoch":0},422)]:
+        assert client.post(endpoint, data=dict(data,source=json.dumps(dict(ref,**change)))).status_code == status
+    assert client.delete(url).is_success
+    assert client.post(endpoint, data=data).status_code == 410
+
+
 def test_import_archived_dataset_and_copy_to_fresh_chat(client, monkeypatch):
     assert client.get("/api/health").json()["archive_dataset_import"]
     monkeypatch.setattr(main, "datasets", main.OrderedDict())
@@ -395,5 +475,5 @@ def test_device_manual_limits_are_validated_and_isolated(client):
     assert client.get(url, params={"device":"other"}).json()["parameters"] is None
     assert client.get(url).json()["manuals"] == update["manuals"]
     # A caller updating only the seven parameters must not erase the manual selection.
-    assert client.post(url, json=dict(parameters=values, revision=1)).json()["manuals"] == update["manuals"]
+    assert client.post("/api/archive/baselines/save", json=dict(device="", parameters=values, revision=1)).json()["manuals"] == update["manuals"]
     assert client.post(url, json=dict(parameters=values, revision=2, manuals={})).json() == dict(parameters=values, revision=3)

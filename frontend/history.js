@@ -262,6 +262,8 @@ function resetExperiment() {
   closeCsvLibrary();
   pendingAttachment=null;
   state.csvFile=null; csvWarning();
+  $("file-name").textContent=""; $("file-rows").textContent="";
+  $("csv-import-status").hidden=true; $("csv-import-status").textContent="";
   state.dataset=null; state.mapping=null; state.summary=null; state.chart=null; state.zoom=null;
   invalidateResult();
   $("file-info").hidden=true; $("chart-empty").hidden=false; $("chart-container").hidden=true;
@@ -371,6 +373,8 @@ async function openConversation(id, saveCurrent = true) {
   const record=readConversation(id);
   if (!record) return;
   activeConversation=record; sessionId=record.id;
+  // resetExperiment refreshes the workspace controls synchronously.
+  $("device-workspace-value").value=BuckDevices.availableWorkspace(record.fields?.["device-workspace-value"] || "");
   $("chat-image-dialog").close();
   notice(); resetExperiment(); clearChat();
   restoreManualJob();

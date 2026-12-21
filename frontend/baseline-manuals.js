@@ -97,16 +97,24 @@ function createBaselineManuals() {
       basis:basis.value, decrease_pct:drop.valueAsNumber, increase_pct:rise.valueAsNumber,
       ...(esr?{esr_increase_pct:esr.valueAsNumber}:{})}:null;
   }
-  function render(data, saved={}) {
+  function render(data, saved) {
     panel.replaceChildren();
-    catalog=data;
-    if (!data || types.some(k=>!Array.isArray(data[k])) || types.some(k=>saved[k] && !data[k].some(m=>m.id===saved[k].manual_id &&
-        (!saved[k].part_id || m.parts.some(p=>p.id===saved[k].part_id))))) {
-      catalog=null;
-      panel.textContent=text("手册不可用，原有选择会保留。","Manuals unavailable. Saved references will be retained.");
-      return;
+    const valid = types.every(k => Array.isArray(data?.[k]) && data[k].every(m =>
+      m?.id && Array.isArray(m.parts) && m.parts.every(p=>p?.id)) &&
+      (!saved?.[k] || data[k].some(m=>m.id===saved[k].manual_id &&
+        (!saved[k].part_id || m.parts.some(p=>p.id===saved[k].part_id)))));
+    if (valid) {
+      catalog=data;
+      try {
+        for (const k of types) build(k,saved?.[k]);
+        return;
+      } catch (error) {
+        console.warn("Could not display baseline manuals",error.name);
+      }
     }
-    for (const k of types) build(k,saved[k]);
+    // Omit manuals on save so a broken catalogue cannot clear stored limits.
+    catalog=null;
+    panel.replaceChildren(text("手册不可用，原有选择会保留。","Manuals unavailable. Saved references will be retained."));
   }
   const values=()=>catalog?Object.fromEntries(types.map(k=>[k,controls[k]()])):undefined;
   document.addEventListener("buck-language-change",()=>{if(catalog) render(catalog,values());});

@@ -8,10 +8,12 @@ import hashlib
 import json
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 
 from .data import extract
+from .fault_discrimination import discriminate, paired_domain
 from .fault_features import BINS, bin_means, deviation_mask, physical_features
 from .pann_fault_windows import refine
 from .schemas import Mapping, StrictModel
@@ -22,6 +24,8 @@ class FaultDiagnosisRequest(StrictModel):
     mapping: Mapping
     reference_dataset_id: str
     reference_mapping: Mapping
+    use_agent: bool = False
+    agent_language: Literal["zh", "en"] = "zh"
 
 
 LIBRARY = Path(__file__).parent / "assets" / "buck_fault_signatures.json"
@@ -135,7 +139,7 @@ def compare_waveforms(record, ref):
     return answer, signature, domain
 
 
-def _diagnose(dataset, mapping, reference, reference_mapping):
+def _diagnose(dataset, mapping, reference, reference_mapping, *, trace=None):
     if not (mapping.pwm and reference_mapping.pwm):
         raise ValueError("请为两份波形都映射实际 PWM 门极列。")
     signal = extract(dataset, mapping)[0]
@@ -148,9 +152,11 @@ def _diagnose(dataset, mapping, reference, reference_mapping):
     library = _library()
     center = np.asarray(library["domain"])
     tolerance = np.maximum(abs(center)*.18, [center[0]*.02, .05, .1, .05, .1, .06])
-    if abs(domain[0]/center[0]-1) > .04 or np.any(abs(domain-center)>tolerance):
+    if not paired_domain(healthy, domain, center, tolerance):
         answer["knowledge_scope"] = "out_of_domain"
         return answer
+    if np.any(abs(domain-center) > tolerance):
+        answer["evidence"]["extended_reference_check"] = 1
     items = library["entries"]
     scale = np.asarray(library["feature_scale"])
     # Distances are waveform comparisons, not probabilities.
@@ -168,6 +174,8 @@ def _diagnose(dataset, mapping, reference, reference_mapping):
         answer["knowledge_scope"] = "too_distant"
         return answer
     cutoff = min(library["distance_limit"], max(best*1.7, best+.20))
+    if trace is not None:
+        trace.update(distances=distances, cutoff=cutoff, limit=library["distance_limit"])
     matches = [k for k in ranked if distances[k] <= cutoff]
     # These two calibration faults both permanently clamp the measured T1
     # gate low. A high sample after one complete settling cycle contradicts
@@ -181,13 +189,37 @@ def _diagnose(dataset, mapping, reference, reference_mapping):
             matches = [code for code in matches if code not in gate_loss]
         else:
             matches.extend(code for code in gate_loss if code not in matches)
-    matches = refine(signal, matches, answer["evidence"], answer["event_time_s"])
+    matches = refine(signal, matches, answer["evidence"], answer["event_time_s"], reference=healthy)
+    if not any(code in matches for code in gate_loss):
+        # A closed-loop transient can look like a change in shunt current.
+        # Recheck inductive signatures anywhere inside the existing library
+        # limit, subject to the independent phase, ramp and port checks.
+        secondary = {code for code in ("core_damage", "shorted_turns")
+                     if distances.get(code, np.inf) <= library["distance_limit"]}
+        if distances.get("output_load_step", np.inf) <= library["distance_limit"]*.60:
+            secondary.add("output_load_step")
+        matches = discriminate(signal, healthy, matches, answer["evidence"], answer["event_time_s"],
+                               secondary=secondary, trace=trace)
     answer["candidates"] = matches
     answer["interpretation"] = ("operating_change" if matches == ["output_load_step"] else
                                 "fault_candidate" if len(matches) == 1 else "ambiguous")
     return answer
 
 
-def diagnose(dataset, mapping, reference, reference_mapping):
+def diagnose(dataset, mapping, reference, reference_mapping, *, include_trace=False, comparison_v2=False):
     from .knowledge_base.faults import enrich_diagnosis
-    return enrich_diagnosis(_diagnose(dataset, mapping, reference, reference_mapping))
+    trace = {} if include_trace else None
+    result = enrich_diagnosis(_diagnose(dataset, mapping, reference, reference_mapping, trace=trace))
+    if comparison_v2:
+        from .fault_v2 import measure
+        indicators = {}
+        if result.get("candidates"):
+            try:
+                indicators = measure(extract(dataset, mapping)[0], extract(reference, reference_mapping)[0], result)
+            except (ValueError, ArithmeticError, np.linalg.LinAlgError):
+                # An unavailable optional measurement cannot erase a waveform decision.
+                indicators = {}
+        result["_v2_indicators"] = indicators
+    if include_trace:
+        result["_agent_trace"] = trace
+    return result

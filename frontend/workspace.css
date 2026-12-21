@@ -193,8 +193,7 @@ html[lang="en"] .result-actions { flex-wrap: wrap; }
 .main-panel { --series: #000; --comparison-line: #000; }
 #chart-container { --series: #188675; }
 .chart-title:has(.chart-key + .chart-key),
-.chart-title:has(.chart-key + .chart-key) + .plot-wrap,
-.trend-chart:has(.trend-reference) {
+.chart-title:has(.chart-key + .chart-key) + .plot-wrap {
   --series: #1265b0;
   --comparison-line: #d45c0b;
 }

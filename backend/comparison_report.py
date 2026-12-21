@@ -164,6 +164,34 @@ def build_comparison_pdf(body: ComparisonReport) -> bytes:
             story.append(p(t("异常起点","Detected onset")+f" · {detection.event_time_s*1e6:.5g} µs"))
         if detection.candidates:
             story.append(p(t("候选解释","Candidate explanations")+" · "+", ".join(assessment.candidate_labels or detection.candidates)))
+        if detection.v2:
+            stage = detection.v2
+            names = ("B+", "C+", "D+")
+            story.append(p("V2 · " + "    ".join(
+                name + " " + (" / ".join(ids) or "—")
+                for name, ids in zip(names, (stage.b, stage.c, stage.d)))))
+            status = t("通过配对及质量检查", "Pair and quality checks passed") if stage.pann_status == "accepted" else t(
+                "未采用参数证据", "Parameter evidence excluded") + " (" + stage.pann_status + ")"
+            story.append(p("PANN · " + status))
+        decision = detection.agent
+        if decision and decision.status == "fallback":
+            story.append(p(t("DeepSeek 未给出判定，保留 Python 判断。", "No DeepSeek decision. Python assessment retained.")))
+        elif decision:
+            from .knowledge_base.faults import BY_CODE
+            profile = BY_CODE.get(decision.candidate)
+            label = t("原因待定", "Uncertain")
+            if profile and decision.status == "decided":
+                label = profile["fault_id"] + " " + t(profile["name"], profile["name_en"])
+            story.append(p("DeepSeek · " + label, heading))
+            story.append(p(decision.summary))
+            for title, values in [(t("支持", "Support"), decision.support),
+                                  (t("反证与局限", "Counterevidence and limits"), decision.contradictions),
+                                  (t("核验建议", "Suggested check"), [decision.next_check]),
+                                  (t("指标", "Metrics"), decision.observations),
+                                  (t("来源", "Sources"), [", ".join(decision.source_ids)])]:
+                for value in values:
+                    if value:
+                        story.append(p(title + " · " + value))
     else:
         story.append(p(t("此对比尚无自动故障检测结果。","No automated fault assessment is available for this comparison.")))
     doc.build(story)

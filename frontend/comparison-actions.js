@@ -25,6 +25,13 @@ window.BuckComparisonActions = (() => {
     }
     return bands.filter(Boolean);
   }
+  function runEvidence(row) {
+    return {...source(row), method:row.method, mode:row.mode,
+      current_rmse_A:row.metrics?.current_rmse_A, voltage_rmse_V:row.metrics?.voltage_rmse_V,
+      current_nrmse_pct:row.metrics?.current_nrmse_pct, voltage_nrmse_pct:row.metrics?.voltage_nrmse_pct,
+      quality:row.quality, review_reasons:row.review_reasons, pann_completed_epochs:row.pann_completed_epochs,
+      pann_stop_reason:row.pann_stop_reason, pann_fit_end_s:row.pann_fit_end_s};
+  }
   function evidence(snapshot) {
     const waves=snapshot.waves.map(row => {
       if (!row) return null;
@@ -34,36 +41,43 @@ window.BuckComparisonActions = (() => {
         voltage_mean_V:s.voltage?.mean, voltage_min_V:s.voltage?.min, voltage_max_V:s.voltage?.max, mean_duty:s.pwm?.mean_duty,
         display_envelope:displayEnvelope(row.chart)};
     });
-    const runs=snapshot.runs.map(row => row ? {...source(row), method:row.method, mode:row.mode,
-      current_rmse_A:row.metrics?.current_rmse_A, voltage_rmse_V:row.metrics?.voltage_rmse_V,
-      current_nrmse_pct:row.metrics?.current_nrmse_pct, voltage_nrmse_pct:row.metrics?.voltage_nrmse_pct,
-      quality:row.quality, review_reasons:row.review_reasons, pann_completed_epochs:row.pann_completed_epochs,
-      pann_stop_reason:row.pann_stop_reason, pann_fit_end_s:row.pann_fit_end_s} : null);
+    const runs=snapshot.runs.map(row => row ? runEvidence(row) : null);
     const {manual, manual_label, reference_healthy, diagnosis}=snapshot.assessment;
     return {workspace:snapshot.workspace, waves, runs, parameters:snapshot.parameters.map(
       ({key,label,unit,baseline,a,b,statusA,statusB}) => ({key,label,unit,baseline,a,b,statusA,statusB})),
       assessment:{manual,manual_label,reference_healthy,diagnosis,
         candidate_labels:(diagnosis?.candidates || []).map(code => tr(BuckFault.candidates[code] || code))}};
   }
-  async function diagnose({waveA, waveB, signal, workspaceId}) {
+  // Only the local backend needs the hashes and mappings for its independent A/B check.
+  function pannPair({waves,runs,parameters,assessment}) {
+    const record=(row,i)=>({...row,id:i===0 ? "A" : "B",filename:""});
+    return {workspace:{id:"",name:""},waves:waves.map(source).map(record),
+      runs:runs.map((row,i)=>({...record(runEvidence(row),i),train_end_s:row.train_end_s,pwm_source:row.pwm_source})),
+      parameters:parameters.map(({key,label,unit,a,b,statusA,statusB})=>({key,label,unit,a,b,statusA,statusB})),
+      assessment:{reference_healthy:assessment.reference_healthy===true}};
+  }
+  async function diagnose({waveA, waveB, signal, workspaceId, useAgent, pann}) {
     const data=new FormData();
-    for (const [side,wave] of [["a",waveA],["b",waveB]]) {
-      signal?.throwIfAborted();
-      if (BuckDevices.current().id !== workspaceId) throw new DOMException("Workspace changed","AbortError");
-      if (!wave?.mapping?.pwm) throw new Error(tr("请为两份波形都映射实际 PWM 门极列。"));
-      const file=wave.file || await BuckDevices.loadFile(wave.id);
-      if (await csvDigest(file) !== wave.sha256) throw new Error(tr("所选波形已不可用，请重新选择。"));
-      data.append("file_"+side,file,wave.filename);
-      data.append("mapping_"+side,JSON.stringify(wave.mapping));
-    }
     signal?.throwIfAborted();
-    return api("/api/comparisons/diagnose",{method:"POST",body:data,signal,timeout:CSV_TIMEOUT_MS});
+    if (BuckDevices.current().id !== workspaceId) throw new DOMException("Workspace changed","AbortError");
+    if (!waveA?.mapping?.pwm || !waveB?.mapping?.pwm) throw new Error(tr("请为两份波形都映射实际 PWM 门极列。"));
+    if (useAgent) {
+      data.append("use_agent","true");
+      data.append("agent_language",BuckI18n.language);
+    }
+    // Local fusion uses the selected pair even when model review is disabled.
+    if (pann) data.append(useAgent ? "agent_pair" : "pann_pair",JSON.stringify(pannPair(pann)));
+    return BuckDevices.comparisonRequest("diagnose",[waveA,waveB],data,
+      {signal,timeout:useAgent ? BuckFault.agentTimeout : CSV_TIMEOUT_MS});
   }
   function explain(snapshot,{signal}={}) {
     signal?.throwIfAborted();
     const summary=evidence(snapshot);
     const pairNames=records=>records.map(r=>r?.filename || "—").join(" → ");
-    const question=[tr("请解释所选记录的对比结果。"),summary.workspace.name,
+    const prompt=summary.assessment.diagnosis?.v2?.version==="V2"
+      ? "请解释 V2 诊断结论和证据，保留已有判断及不确定性。"
+      : "请解释所选记录的对比结果。";
+    const question=[tr(prompt),summary.workspace.name,
       summary.waves.length ? tr("波形对比")+" · "+pairNames(summary.waves) : "",
       summary.runs.length ? tr("辨识记录")+" · "+pairNames(summary.runs) : ""].filter(Boolean).join("\n");
     return sendMessage(question,{deviceComparison:summary,signal});

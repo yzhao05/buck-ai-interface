@@ -4,6 +4,13 @@ const BuckFault = (() => {
   const names = ["time", "current", "voltage", "pwm"];
   const units = ["time_unit", "current_unit", "voltage_unit"];
   const statuses = {normal:"未发现异常", abnormal:"检测到波形异常", inconclusive:"数据不足，无法判断"};
+  function requireResult(result) {
+    if (!Object.hasOwn(statuses,result?.status) || !Array.isArray(result.candidates) ||
+        !result.candidates.every(code=>typeof code==="string")) {
+      throw new Error("响应内容与接口格式不符，请检查后端地址或登录状态。");
+    }
+    return result;
+  }
   const interpretations = {baseline_match:"与健康参考一致", operating_change:"符合工况变化",
     fault_candidate:"存在器件故障候选", ambiguous:"存在多个可能原因", insufficient:"数据不足，无法判断"};
   function interpretation(result) {
@@ -16,6 +23,8 @@ const BuckFault = (() => {
     baseline_mismatch:"事件前的两条波形已不匹配，请核对初态和工况。", insufficient_coverage:"请核对两份记录的结束时间、采样间隔和数据缺口。",
     quiet:"共同时间段内未见持续的异常偏差。", change:"相对健康参考检测到波形变化。"};
   const candidates = BuckScenarios.candidates;
+  const agentTimeout = 180000;
+  const progress = enabled => enabled ? "正在提取特征，并由 DeepSeek 核对诊断证据…" : "正在比较电流、电压与门极波形…";
   let scope = "", subject = "", reference = null, outcome = null, message = "", working = false;
   const field = key => document.getElementById("fault-" + key);
   function currentScope() { return JSON.stringify([base, sessionId, activeConversation?.id, document.getElementById("device-workspace-value").value]); }
@@ -29,6 +38,7 @@ const BuckFault = (() => {
   }
   function clearReference() {
     reference = null;
+    field("use-agent").checked = false;
     field("map").hidden = true;
     field("map").open = false;
     field("reference-name").textContent = "";
@@ -46,7 +56,7 @@ const BuckFault = (() => {
       scope = currentScope(); clearReference(); field("panel").open = false;
     }
     if (subject !== currentSubject()) {
-      subject = currentSubject(); clearResult();
+      subject = currentSubject(); field("use-agent").checked = false; clearResult();
     }
     const panel = document.getElementById("comparison-panel");
     const visible = !panel.hidden && panel.dataset.view === "fault" && Boolean(state.dataset);
@@ -57,6 +67,7 @@ const BuckFault = (() => {
     field("file").disabled = locked;
     for (const key of [...names, ...units]) field(key).disabled = locked;
     field("run").disabled = locked || !state.mapping?.pwm || !validReference();
+    field("use-agent").disabled = field("run").disabled;
     const hint = !state.mapping?.pwm ? "请先在当前 CSV 的信号映射中选择并应用实际门极 PWM 列。" :
       reference && !validReference() ? "请选择健康参考的四个不同信号列。" : "";
     ui(field("status"), message || hint);
@@ -80,6 +91,11 @@ const BuckFault = (() => {
     box.hidden = !outcome;
     if (!outcome) return;
     const node = BuckI18n.node;
+    if (outcome.agent) {
+      const decision = document.createElement("div");
+      BuckFaultEvidence.decision(decision,outcome.agent);
+      box.append(decision,node("Python 初判")," · ");
+    }
     const title = document.createElement("strong");
     const summary = interpretation(outcome);
     const heading = outcome.status==="abnormal" && !outcome.candidates.length ? summary : statuses[outcome.status];
@@ -121,6 +137,7 @@ const BuckFault = (() => {
     const owner = currentScope(), batch=taskBatch;
     state.busy = working = true;
     clearResult();
+    field("use-agent").checked = false;
     message = "正在读取健康参考波形…";
     controls();
     try {
@@ -138,21 +155,20 @@ const BuckFault = (() => {
   async function diagnose() {
     if (field("run").disabled) return;
     const owner = currentScope(), target = currentSubject(), ref = reference, batch=taskBatch;
+    const useAgent = field("use-agent").checked;
     clearResult(); state.busy = working = true;
-    message = "正在比较电流、电压与门极波形…"; controls();
+    message = progress(useAgent); controls();
     try {
       await ensureDatasetAvailable();
       batch.controller.signal.throwIfAborted();
       if (owner !== currentScope() || target !== currentSubject() || ref !== reference) return;
-      const result = await api("/api/fault-diagnosis", {method:"POST", body:{
+      const result = await api("/api/fault-diagnosis", {method:"POST", timeout:useAgent ? agentTimeout : undefined, body:{
         dataset_id:state.dataset.dataset_id, mapping:state.mapping,
-        reference_dataset_id:ref.dataset_id, reference_mapping:referenceMapping()
+        reference_dataset_id:ref.dataset_id, reference_mapping:referenceMapping(),
+        ...(useAgent ? {use_agent:true,agent_language:BuckI18n.language} : {})
       }});
-      if (owner !== currentScope() || target !== currentSubject() || ref !== reference) return;
-      if (!Object.hasOwn(statuses,result?.status) || !Array.isArray(result.candidates)) {
-        throw new Error("响应内容与接口格式不符，请检查后端地址或登录状态。");
-      }
-      outcome=result; message=""; render();
+      if (batch!==taskBatch || owner !== currentScope() || target !== currentSubject() || ref !== reference) return;
+      outcome=requireResult(result); message=""; render();
     } catch (error) {
       if (batch===taskBatch && owner === currentScope() && target === currentSubject()) {
         if (error.status === 404) { clearReference(); message = "波形缓存已过期，请重新选择健康参考 CSV。"; }
@@ -168,9 +184,12 @@ const BuckFault = (() => {
     field("file").onchange = event => {
       const file=event.target.files[0]; event.target.value=""; void upload(file);
     };
-    for (const key of [...names, ...units]) field(key).onchange = () => { clearResult(); refresh(); };
+    for (const key of [...names, ...units]) field(key).onchange = () => {
+      field("use-agent").checked = false; clearResult(); refresh();
+    };
+    field("use-agent").onchange = () => { clearResult(); refresh(); };
     field("run").onclick = diagnose;
     document.addEventListener("buck-language-change", render);
   }
-  return {bind, refresh, candidates, interpretation, reasons: Object.freeze(reasons)};
+  return {bind, refresh, requireResult, candidates, interpretation, progress, agentTimeout, reasons: Object.freeze(reasons)};
 })();

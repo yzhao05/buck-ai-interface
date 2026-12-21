@@ -33,6 +33,64 @@ const BuckFaultEvidence = (() => {
   function number(n) {
     return Number.isFinite(n) ? fmt(n,5) : "—";
   }
+  const reasons = {
+    unavailable:"DeepSeek 暂不可用，请检查后端配置。", timeout:"DeepSeek 响应超时。",
+    invalid_response:"模型返回的判断未通过证据校验。", insufficient:"可供模型复核的证据不足。",
+    busy:"DeepSeek 诊断服务繁忙，请稍后重试。", error:"DeepSeek 诊断未完成。"
+  };
+  const pann = {
+    no_pair:"没有匹配的两次 PANN 结果。", file_or_mapping_mismatch:"文件或映射不匹配，未采用 PANN 对比。",
+    not_a_pann_pair:"需要两次使用实测 PWM 的 PANN 辨识结果。", model_mismatch:"两次辨识使用的模型不同。",
+    pre_event_only:"辨识仅覆盖异常前，不能反映异常后的参数变化。", review_only:"辨识质量需复核，参数仅供参考。",
+    matched_estimates:"已匹配两次参数估计。", partial_estimates:"只有部分参数可以比较。",
+    no_estimates:"没有可比较的估计值。"
+  };
+  const tools = {lookup_fault:"故障知识库",lookup_manual:"器件手册",lookup_history:"历史案例",measure_waveform:"追加波形计算"};
+  const faultIds = Object.fromEntries(BuckScenarios.faults.flatMap(([,items])=>items.map(([id,code])=>[code,id])));
+  Object.assign(faultIds,{capacitance_loss:"C01",capacitor_esr:"C02"});
+  function decision(box, agent) {
+    const previous=rendered.get(box);
+    if (previous && previous.agent===agent && previous.language===BuckI18n.language) return;
+    rendered.set(box,{agent,language:BuckI18n.language});
+    box.replaceChildren();
+    box.hidden=!agent;
+    if (!agent) return;
+    const section=node("section",undefined,"fault-decision");
+    box.append(section);
+    const decided=agent.status==="decided" && Object.hasOwn(faultIds,agent.candidate);
+    const fallback=!decided && agent.status!=="uncertain";
+    section.dataset.status=fallback ? "fallback" : agent.status;
+    section.append(node("h4",tr(fallback ? "保留 Python 初判" : "DeepSeek 诊断结论")));
+    if (fallback) {
+      const reason=Object.hasOwn(reasons,agent.reason) ? reasons[agent.reason] : reasons.error;
+      section.append(node("p",tr(reason)));
+      return;
+    }
+    const verdict=decided ? faultIds[agent.candidate]+" · "+tr(BuckFault.candidates[agent.candidate]) : tr("证据不足，原因待定");
+    section.append(node("p",verdict,"fault-verdict"));
+    if (agent.summary) section.append(node("p",agent.summary));
+    for (const [key,title] of [["support","支持证据"],["contradictions","反向证据"]]) {
+      if (!Array.isArray(agent[key]) || !agent[key].length) continue;
+      const list=node("ul");
+      for (const line of agent[key]) list.append(node("li",line));
+      section.append(node("b",tr(title)),list);
+    }
+    if (agent.next_check) section.append(node("p",tr("进一步验证")+" · "+agent.next_check));
+    if (Object.hasOwn(pann,agent.pann_status)) section.append(node("p","PANN · "+tr(pann[agent.pann_status]),"fault-note"));
+    const trace=node("details");
+    trace.append(node("summary",tr("工具与证据来源")));
+    if (Array.isArray(agent.observations) && agent.observations.length) {
+      const list=node("ul");
+      for (const line of agent.observations) list.append(node("li",line));
+      trace.append(node("b",tr("测量证据")),list);
+    }
+    for (const [key,label] of [["evidence_ids","证据编号"],["source_ids","资料来源"],["tools","已调用工具"]]) {
+      if (!Array.isArray(agent[key]) || !agent[key].length) continue;
+      const ids=agent[key].map(id=>key==="tools" && Object.hasOwn(tools,id) ? tr(tools[id]) : id);
+      trace.append(node("p",tr(label)+" · "+ids.join(" / ")));
+    }
+    if (trace.childElementCount>1) section.append(trace);
+  }
   function windowTable(key, label, segment, expanded) {
     const {start_s,end_s,cycles,observed,reference,delta}=segment;
     const details=node("details");
@@ -131,5 +189,5 @@ const BuckFaultEvidence = (() => {
     }
     box.hidden=!box.childElementCount;
   }
-  return {render};
+  return {render,decision};
 })();

@@ -59,6 +59,7 @@ document.addEventListener("DOMContentLoaded", () => {
     invalidateActions();
     input("conclusion").value = "";
     input("healthy-reference").checked = false;
+    input("use-agent").checked = false;
     diagnosis = null;
   }
 
@@ -68,12 +69,23 @@ document.addEventListener("DOMContentLoaded", () => {
     const recorded=run?.result?.file_sha256, archived=run?.dataset?.sha256;
     return recorded && archived && recorded!==archived ? "" : recorded || archived || "";
   }
-  const sourceKey = row => row && [row.id, row.result ? runHash(row) : row.sha256,
-    BuckDevices.mapKey(row.result ? row.result.mapping : row.mapping)];
+  function sourceKey(row) {
+    if (!row) return null;
+    const r=row.result;
+    if (!r) return [row.id,row.sha256,BuckDevices.mapKey(row.mapping),row.epoch,row.filename];
+    // Same-time archive conflicts can replace a fit without changing its ID or updated
+    // timestamp. Track the compared evidence, excluding charts and training histories.
+    const d=r.diagnostics, pann=d?.pann;
+    return [row.id,runHash(row),BuckDevices.mapKey(r.mapping),row.dataset?.filename || r.filename,
+      r.method,r.options,r.parameters,r.R_estimated,r.metrics,r.quality,r.review_reasons,r.train_end_s,
+      d?.parameter_status,d?.weak_parameters,d?.unobservable_parameters,d?.parasitics?.estimated,
+      pann?.completed_epochs,pann?.stop_reason,pann?.fault_window?.fit_end_s];
+  }
   const inventoryKey = (w,r) => JSON.stringify([w,r].map(rows=>rows.map(item=>[
     sourceKey(item),item.updated,item.created,item.filename || item.dataset?.filename])));
   const waveSelection = () => JSON.stringify(["wave-a","wave-b"].map(name=>sourceKey(waves.find(w=>w.id===ids[name]))));
-  const runSelection = () => JSON.stringify(selectedRuns().map(sourceKey));
+  // A restored PANN fit can carry new evidence even if the underlying CSV is unchanged.
+  const runSelection = () => JSON.stringify(selectedRuns().map(run=>[sourceKey(run),run?.updated]));
   function recordLabel(record, type) {
     const timestamp = record.created ? new Date(record.created).toLocaleString(BuckI18n.language === "en" ? "en-GB" : "zh-CN") : "";
     if (type === "wave") {
@@ -172,6 +184,13 @@ document.addEventListener("DOMContentLoaded", () => {
       replayRequest?.abort();
       ++loadVersion; loaded = []; loading = false; loadError = "";
       resetAssessment();
+      trends.clearWorkspace();
+      if (!active()) {
+        populate("wave",waves); populate("run",runs);
+        input("parameters").replaceChildren();
+        input("plots").hidden=true;
+        for (const {id} of channels) input(id).replaceChildren();
+      }
     }
     if (!active()) return;
     if (!device) { populate("wave",waves); populate("run",runs); render(); return; }
@@ -215,20 +234,18 @@ document.addEventListener("DOMContentLoaded", () => {
         const options=runUsesWave(run,subject) ? run.result.options : null;
         const vin=options?.vin ?? get("vin").value, frequency=options?.frequency_hz ?? Number(get("frequency").value)*1000;
         const load=options?.resistance_ohm ?? get("fixed-r").value;
-        const file=await BuckDevices.loadFile(subject.id);
+        const source=await BuckDevices.comparisonSource(subject);
         signal.throwIfAborted();
-        if (!file || await csvDigest(file)!==subject.sha256) throw Error(tr("所选波形已不可用，请重新选择。"));
         const form=new FormData();
-        form.append("file",file,subject.filename); form.append("mapping",JSON.stringify(subject.mapping));
         form.append("parameters",JSON.stringify(baseline)); form.append("vin",vin);
         form.append("resistance_ohm",load); form.append("frequency_hz",frequency);
-        const result=await api("/api/comparisons/model-reference",{method:"POST",body:form,signal,timeout:CSV_TIMEOUT_MS});
+        const result=await BuckDevices.comparisonRequest("model-reference",[{...subject,...source}],form,{signal});
         const {chart,model_reference}=result;
         const summary={rows:chart.original_points,start_s:chart.time_s[0],end_s:chart.time_s.at(-1)};
         records=[{id:"model:"+subject.sha256,filename:tr("七参数模型参考"),model_reference,
           chart:{time_s:chart.time_s,current_A:chart.predicted_current_A,voltage_V:chart.predicted_voltage_V},
           summary:{...summary,current:result.current,voltage:result.voltage}},
-          {...subject,chart,file,summary:{...summary,current:result.measured_current,voltage:result.measured_voltage}}];
+          {...subject,...source,chart,summary:{...summary,current:result.measured_current,voltage:result.measured_voltage}}];
       } else records=await Promise.all(pair.map(id => BuckDevices.loadWave(id)));
       if (version !== loadVersion || scope !== BuckDevices.current()?.scope) return;
       if (!records.every((row,i) => (model && i===0 || row?.id === pair[i]) && row.chart?.time_s?.length > 1)) {
@@ -330,62 +347,150 @@ document.addEventListener("DOMContentLoaded", () => {
     return rows;
   }
 
+  let parameterPair, selectedParameter;
+
+  function parameterChange({a,b,statusA,statusB}) {
+    if (!(a>0) || b===null || ![statusA,statusB].every(s=>s==="estimated" || s==="weak")) return null;
+    const percent=(b-a)/a*100;
+    return Number.isFinite(percent) ? percent : null;
+  }
+
+  function changeLabel(percent) {
+    if (percent===null) return "—";
+    if (percent===0) return "0%";
+    if (Math.abs(percent)<0.005) return "≈0%";
+    const magnitude=Math.abs(percent);
+    const value=magnitude<100 ? magnitude.toFixed(2) : fmt(magnitude,4);
+    return (percent>0 ? "+" : "−")+value+"%";
+  }
+
+  function showParameter(detail,{label,unit,baseline,a,b,statusA,statusB}) {
+    const name=document.createElement("strong");
+    name.textContent=label+" ("+unit+")";
+    detail.replaceChildren(name);
+    function field(text,style) {
+      const node=document.createElement("span");
+      node.textContent=text;
+      node.className=style;
+      detail.append(node);
+    }
+    if (baseline!==null) field(tr("设备基准")+" "+baseline,"compare-param-baseline");
+    for (const [letter,value,status] of [["A",a,statusA],["B",b,statusB]]) {
+      const suffix=statusA===statusB ? "" : " · "+tr(statusLabels[status]);
+      field(letter+" "+fmt(value,6)+suffix,"compare-param-value");
+    }
+    if (statusA===statusB) field(tr(statusLabels[statusA]),statusA==="weak" ? "compare-param-weak" : "compare-param-status");
+  }
+
   function drawParameters() {
     const container=input("parameters");
+    const focused=container.contains(document.activeElement);
     container.replaceChildren();
     if (!isFault()) {
       trends.render(currentScope, input("method").value, runs);
       return;
     }
-    const rows=parameterRows();
-    input("scale-note").hidden=rows.length===0;
-    for (const {key,label,unit,baseline,a,b,statusA,statusB} of rows) {
-      const block=document.createElement("div"), header=document.createElement("header"), title=document.createElement("strong");
-      block.className="compare-param"; block.dataset.parameter=key;
-      title.textContent=label+" ("+unit+")"; header.append(title);
-      if (a>0 && b!==null && [statusA,statusB].every(s=>s==="estimated" || s==="weak")) {
-        const delta=document.createElement("small"), pct=(b-a)/a*100;
-        delta.textContent=`Δ ${pct>0?"+":""}${fmt(pct,4)}%`; header.append(delta);
+    const rows=parameterRows().map(row=>({...row,percent:parameterChange(row)}));
+    if (!rows.length) return;
+    const magnitude=row=>row.percent===null ? -1 : Math.abs(row.percent);
+    rows.sort((a,b)=>magnitude(b)-magnitude(a));
+    const pair=JSON.stringify([currentScope,runSelection()]);
+    if (pair!==parameterPair) selectedParameter=null;
+    parameterPair=pair;
+
+    const heading=document.createElement("div"), title=document.createElement("strong");
+    heading.className="compare-param-heading";
+    title.textContent=tr("参数变化");
+    heading.append(title," "+tr("B 相对 A"));
+    const strip=document.createElement("div"), detail=document.createElement("div");
+    strip.className="compare-param-strip";
+    strip.setAttribute("role","group");
+    strip.setAttribute("aria-label",heading.textContent);
+    detail.className="compare-param-detail";
+    detail.setAttribute("aria-live","polite");
+    detail.setAttribute("aria-atomic","true");
+    function select(row) {
+      selectedParameter=row.key;
+      for (const button of strip.children) {
+        const active=button.dataset.parameter===row.key;
+        button.setAttribute("aria-pressed",String(active));
+        if (active) {
+          const left=button.offsetLeft, right=left+button.offsetWidth;
+          if (left<strip.scrollLeft) strip.scrollLeft=left;
+          else if (right>strip.scrollLeft+strip.clientWidth) strip.scrollLeft=right-strip.clientWidth;
+        }
       }
-      block.append(header);
-      const maximum=Math.max(baseline??0,a??0,b??0);
-      for(const [letter,value,status] of [["设备基准",baseline,null],["A",a,statusA],["B",b,statusB]]) {
-        const line=document.createElement("div"), letterNode=document.createElement("span"), track=document.createElement("span");
-        const bar=document.createElement("i"), text=document.createElement("span");
-        line.className="compare-param-line"+(!status?" baseline":letter==="B"?" second":"");
-        letterNode.textContent=tr(letter); track.className="compare-param-track"; track.setAttribute("aria-hidden","true");
-        bar.style.width=(value!==null && maximum>0 ? 100*value/maximum : 0)+"%";
-        track.append(bar); text.textContent=status ? fmt(value,6)+" · "+tr(statusLabels[status]) : String(value ?? "—");
-        line.append(letterNode,track,text); block.append(line);
-      }
-      container.append(block);
+      showParameter(detail,row);
     }
+    for (const row of rows) {
+      const {key,label,percent,statusA,statusB}=row;
+      const button=document.createElement("button"), delta=document.createElement("strong");
+      button.type="button";
+      button.dataset.parameter=key;
+      button.textContent=key.split("_")[0];
+      delta.textContent=changeLabel(percent);
+      if (Math.abs(percent)>=0.005) delta.className=percent>0 ? "increase" : "decrease";
+      button.append(delta);
+      const weak=statusA==="weak" || statusB==="weak";
+      if (weak || (percent===null && statusA===statusB && statusA==="fixed")) {
+        const note=document.createElement("small");
+        note.textContent=weak ? (BuckI18n.language==="en" ? "Weak" : "弱可辨识") : tr("固定");
+        if (weak) note.className="compare-param-weak";
+        button.append(note);
+      }
+      const statuses=[...new Set([statusA,statusB])].map(s=>tr(statusLabels[s]));
+      button.title=[label,delta.textContent,...statuses].join(" · ");
+      button.setAttribute("aria-label",button.title);
+      button.addEventListener("click",()=>select(row));
+      strip.append(button);
+    }
+    container.append(heading,strip,detail);
+    select(rows.find(row=>row.key===selectedParameter) || rows[0]);
+    if (focused) strip.querySelector('[aria-pressed="true"]').focus({preventScroll:true});
   }
 
   function hasGateFiles() {
-    return loaded.length === 2 && loaded.every(wave => wave.mapping?.pwm && wave.file instanceof Blob);
+    return loaded.length === 2 && loaded.every(wave => wave.mapping?.pwm && (wave.file instanceof Blob || wave.archiveSource));
   }
 
   function updateButtons() {
     const twoRuns = selectedRuns().every(Boolean), twoWaves = loaded.length === 2;
     const busy = loading || Boolean(actionController);
     input("healthy-reference").disabled = !hasGateFiles();
+    input("use-agent").disabled = !isFault() || busy || !state.connected || !hasGateFiles();
     input("diagnose").disabled = !isFault() || busy || !state.connected || !hasGateFiles() || !input("healthy-reference").checked;
     input("conclusion").disabled = !twoRuns && !twoWaves;
-    input("explain").disabled = busy || historyLocked() || !state.connected || (!twoRuns && !twoWaves);
+    const pendingReview=isFault() && input("use-agent").checked && !diagnosis;
+    input("explain").disabled = busy || historyLocked() || !state.connected || (!twoRuns && !twoWaves) || pendingReview;
     input("export").disabled = busy || !state.connected || (!twoRuns && !twoWaves);
   }
 
   function renderDiagnosis() {
     const out = input("diagnosis");
+    BuckFaultEvidence.decision(input("fault-decision"),isFault() ? diagnosis?.agent : null);
     BuckFaultEvidence.render(input("fault-evidence"), isFault() ? diagnosis : null);
     input("agent-note").hidden = !isFault() || !diagnosis;
     if (!isFault()) { ui(out,""); return; }
     if (!diagnosis) {
-      ui(out, loaded.length === 2 && !hasGateFiles() ? "自动故障分析需要两份原始 CSV 和实际门极映射。" : "");
+      ui(out, loaded.length === 2 && !hasGateFiles() ? "自动故障分析需要两份原始 CSV 和实际门极映射。" :
+        input("use-agent").checked && !actionController ? "请先检测波形差异，再让 Agent 解释复核结果。" : "");
       return;
     }
     const lines = [BuckFault.interpretation(diagnosis), BuckFault.reasons[diagnosis.reason]].filter(Boolean).map(tr);
+    if (diagnosis.v2?.version==="V2") {
+      const {d,pann_status}=diagnosis.v2;
+      const status={
+        accepted:"已采用 PANN 参数证据",
+        no_pair:"未选中与波形匹配的 PANN 记录",
+        review_only:"PANN 拟合质量未达标，沿用波形判断",
+        unverified_pair:"当前会话无法核验 PANN 记录，沿用波形判断",
+        pre_event_only:"PANN 只覆盖异常前，沿用波形判断",
+        model_mismatch:"需要两份七参数联合辨识结果",
+        condition_mismatch:"PANN 工况或时间窗不一致，沿用波形判断",
+        file_or_mapping_mismatch:"文件或映射不匹配，未采用 PANN 对比。"
+      }[pann_status] || "未采用 PANN 参数证据";
+      lines.push(["V2",Array.isArray(d) && d.join(" / "),tr(status)].filter(Boolean).join(" · "));
+    }
     if (Number.isFinite(diagnosis.event_time_s)) lines.push(tr("异常起始时间")+" "+fmt(diagnosis.event_time_s*1e6,6)+" µs");
     if (diagnosis.candidates?.length) lines.push(tr("候选解释")+" · "+
       diagnosis.candidates.map(key=>tr(BuckFault.candidates[key] || "原因待定")).join(" / "));
@@ -394,7 +499,7 @@ document.addEventListener("DOMContentLoaded", () => {
       const value=diagnosis.evidence?.[key];
       if (Number.isFinite(value)) lines.push(tr(label)+" "+fmt(value,5)+unit);
     }
-    out.textContent=lines.join("\n");
+    out.textContent=(diagnosis.agent ? tr("Python 初判")+" · " : "")+lines.join("\n");
   }
 
   function render() {
@@ -458,19 +563,33 @@ document.addEventListener("DOMContentLoaded", () => {
         reference_healthy:input("healthy-reference").checked,diagnosis}};
   }
 
+  function selectedPann() {
+    const pair=selectedRuns();
+    if (!pair.every((run,i)=>run?.result?.options?.pwm_source==="measured" &&
+        (run.result.options.method || run.result.method)==="pann" && runUsesWave(run,loaded[i]))) return null;
+    const data=snapshot();
+    data.runs.forEach((row,i)=>{
+      row.train_end_s=pair[i].result.train_end_s;
+      row.pwm_source=pair[i].result.options.pwm_source;
+    });
+    return data;
+  }
+
   async function execute(action) {
-    if (input(action).disabled) return;
+    if (input(action).disabled || (action==="diagnose" && !input("healthy-reference").checked)) return;
     invalidateActions();
     const controller=new AbortController(), signal=controller.signal, scope=currentScope;
     actionController=controller;
-    actionMessage={diagnose:"正在比较电流、电压与门极波形…",explain:"正在发送对比记录…",export:"正在生成对比报告…"}[action];
+    const useAgent=input("use-agent").checked;
+    actionMessage={diagnose:BuckFault.progress(useAgent),explain:"正在发送对比记录…",export:"正在生成对比报告…"}[action];
     const stale=()=>signal.aborted || scope!==BuckDevices.current()?.scope || !active();
     if (action==="diagnose") diagnosis=null;
     render();
     try {
       if (action==="diagnose") {
-        const result=await BuckComparisonActions.diagnose({waveA:loaded[0],waveB:loaded[1],signal,workspaceId:BuckDevices.current().id});
-        if (!stale()) { diagnosis=result; actionMessage=""; }
+        const result=await BuckComparisonActions.diagnose({waveA:loaded[0],waveB:loaded[1],signal,workspaceId:BuckDevices.current().id,
+          useAgent,pann:selectedPann()});
+        if (!stale()) { diagnosis=BuckFault.requireResult(result); actionMessage=""; }
       } else if(action==="explain") {
         await BuckComparisonActions.explain(snapshot(),{signal});
         if (!stale()) actionMessage="对比解释已发送至当前对话。";
@@ -536,6 +655,8 @@ document.addEventListener("DOMContentLoaded", () => {
         runsPickedByUser=true; alignPannWaves(); resetAssessment(); void loadPair(); return;
       }
       runsPickedByUser=true; invalidateActions(); input("conclusion").value="";
+      diagnosis=null;
+      input("use-agent").checked=false;
       if (useModel()) void loadPair(); else render();
     }
   });
@@ -556,7 +677,11 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   input("reference-source").addEventListener("change",refreshReference);
   for (const id of ["vin","frequency","fixed-r"]) get(id).addEventListener("change",()=>{if(useModel()) refreshReference();});
-  input("healthy-reference").addEventListener("change",()=>{ invalidateActions(); diagnosis=null; render(); });
+  input("healthy-reference").addEventListener("change",()=>{
+    if (!input("healthy-reference").checked) input("use-agent").checked=false;
+    invalidateActions(); diagnosis=null; render();
+  });
+  input("use-agent").addEventListener("change",()=>{ invalidateActions(); diagnosis=null; render(); });
   input("conclusion").addEventListener("change",()=>{ invalidateActions(); render(); });
   for(const action of ["diagnose","explain","export"]) input(action).addEventListener("click",()=>void execute(action));
   panel.addEventListener("change",event=>{
@@ -629,12 +754,16 @@ document.addEventListener("DOMContentLoaded", () => {
   document.addEventListener("buck-stop-tasks",()=>{
     clearPendingGuide();
     ++loadVersion; ++selectionRevision;
+    const pending=loading || actionController;
+    if (loading) loadError="当前任务已停止。";
+    if (actionController) actionMessage="当前任务已停止。";
     loading=false;
     actionController?.abort();
     actionController=null;
     replayRequest?.abort();
     replayRequest=null;
-    updateButtons();
+    if (pending && active()) render();
+    else updateButtons();
   });
   get("open-maintenance").addEventListener("click", () => openWithGuide("maintenance"));
   get("open-fault-diagnosis").addEventListener("click", () => openWithGuide("fault"));
@@ -715,13 +844,26 @@ document.addEventListener("DOMContentLoaded", () => {
     Object.assign(ids,requested);
     runsPickedByUser=true; populate("run",runs);
     if (pannComparison()) alignPannWaves(); else populate("wave",waves);
-    if (!sameView || previousSource!==input("reference-source").value || previousWaves!==waveSelection() ||
-        (useModel() && previousRuns!==runSelection())) resetAssessment();
-    else invalidateActions();
+    const changed=!sameView || previousSource!==input("reference-source").value ||
+      previousWaves!==waveSelection() || previousRuns!==runSelection();
+    if (changed) {
+      // Detach the previous files before showing the new A/B labels. Baseline
+      // and manual loading may take long enough for a user to request a report.
+      resetAssessment();
+      replayRequest?.abort(); replayRequest=null;
+      ++loadVersion; loaded=[]; loading=true; loadError="";
+    } else invalidateActions();
     setMode(false);
-    const revision=++selectionRevision;
-    window.BuckDeviceBaseline?.load();
-    await window.BuckDeviceBaseline?.ready();
+    const revision=++selectionRevision, waiting=loadVersion;
+    try {
+      window.BuckDeviceBaseline?.load();
+      await window.BuckDeviceBaseline?.ready();
+    } finally {
+      if (changed && waiting===loadVersion) {
+        loading=false;
+        if (active() && revision!==selectionRevision) void loadPair();
+      }
+    }
     if (revision!==selectionRevision || scope!==BuckDevices.current().scope || !active()) throw Error(tr("对比选择已变化。"));
     const version=loadVersion+1;
     await loadPair();

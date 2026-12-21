@@ -1,7 +1,9 @@
-const {chromium}=require('../.tmp/browser/node_modules/playwright-core');
+const path=require("node:path");
+const {chromium}=require(require.resolve("playwright-core",{paths:[__dirname,path.resolve(__dirname,"../.tmp/browser")]}));
+const launch=process.env.CHROME_PATH ? {executablePath:process.env.CHROME_PATH} : {channel:"chrome"};
 const assert=require('node:assert/strict'),fs=require('node:fs');
 (async()=>{
- const browser=await chromium.launch({executablePath:'C:/Program Files/Google/Chrome/Application/chrome.exe',headless:true});
+ const browser=await chromium.launch({...launch,headless:true});
  const page=await browser.newPage({viewport:{width:1500,height:1050}}),errors=[];
  page.on('pageerror',e=>errors.push(e.message));
  let fits=0;page.on('request',r=>{if(r.url().endsWith('/api/identify'))fits++;});
@@ -64,16 +66,16 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
   // Remove both local source blobs: the menu must still discover the old,
   // no-longer-attached first file from the server archive.
   await page.evaluate(async source=>{clearTimeout(archiveTimer);archiveApplying=true;await BuckAttachments.remove(source.prefix+source.id);},source);
-  await page.route('**/api/archive/csv-inventory', route=>route.abort());
+  await page.route('**/api/archive/csv-inventory*', route=>route.abort());
   await openMenu();
   assert.equal(await page.locator('.csv-library-item').count(),3,'Unique uploads survive an unavailable archive index');
   assert.equal(await first().count(),1,'The same CSV is only listed once across conversations');
   assert.match(await page.locator('#csv-library-status').innerText(),/暂时无法查询/);
   assert.doesNotMatch(await page.locator('#csv-library-list').innerText(),/尚未找到文件副本/);
   await closeMenu();
-  await page.unroute('**/api/archive/csv-inventory');
+  await page.unroute('**/api/archive/csv-inventory*');
   // An upload receipt can remain even if neither store has the file.
-  await page.route('**/api/archive/csv-inventory',async route=>{
+  await page.route('**/api/archive/csv-inventory*',async route=>{
     const response=await route.fetch(), inventory=await response.json();
     inventory.conversations=inventory.conversations.filter(c=>c.id!==source.id);
     await route.fulfill({json:inventory});

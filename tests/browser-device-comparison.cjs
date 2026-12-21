@@ -135,9 +135,12 @@ const sample = (name, filename) => ({
     await page.waitForFunction(() => document.querySelector('#compare-diagnosis').innerText.includes('MOSFET'));
     await page.locator('#compare-conclusion').selectOption('unresolved');
     const parameter = page.locator('#compare-parameters [data-parameter="L_H"]');
-    assert((await parameter.innerText()).includes('µH'));
-    assert.equal(await parameter.locator('.compare-param-line').count(), 3);
-    assert((await parameter.locator('.compare-param-line').first().innerText()).includes(confirmed.L_uH));
+    await parameter.click();
+    assert.equal(await parameter.getAttribute('aria-pressed'), 'true');
+    const detail = page.locator('#compare-parameters .compare-param-detail');
+    assert((await detail.innerText()).includes('µH'));
+    assert.equal(await detail.locator('.compare-param-value').count(), 2);
+    assert((await detail.locator('.compare-param-baseline').innerText()).includes(confirmed.L_uH));
     const reportReady = page.waitForResponse(r => r.url().endsWith('/api/reports/comparison/pdf') && r.request().method() === 'POST');
     await page.locator('#compare-export').click();
     const report = await reportReady;

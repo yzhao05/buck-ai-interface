@@ -2,7 +2,7 @@
 "use strict";
 window.BuckWorkspaceCommands = (() => {
   const native = new Set(("csv-file dropzone fault-file fault-choose chat-pdf-file chat-image-file manual-file circuit-file upload-circuit circuit-upload-edit choose-diagnostic-reference diagnostic-reference-file copy-sync-code source-link confirm-report-files").split(" "));
-  const privateFields = new Set(("api-url access-token sync-code plecs-executable plecs-model-directory forget-access-token bridge-pair settings-form").split(" "));
+  const privateFields = new Set(("api-url access-token sync-code plecs-executable plecs-model-directory forget-access-token bridge-pair settings-form compare-use-agent fault-use-agent").split(" "));
   const confirmed = new Set(("compare-healthy-reference controller-confirmed diagnostic-reference-confirm plecs-binding-confirmed plecs-binding-same clear-data delete-chat").split(" "));
   const dedicated = new Set(("identify plan-continue send-chat chat-input agent-steer agent-cancel stop-current-tasks").split(" "));
   const fileButtons = {"csv-file":"dropzone","fault-file":"fault-choose","circuit-file":"upload-circuit","diagnostic-reference-file":"choose-diagnostic-reference",
@@ -177,7 +177,8 @@ window.BuckWorkspaceCommands = (() => {
   }
   function selection() {
     return JSON.stringify(["comparison-mode","compare-method","compare-reference-source","compare-wave-a","compare-wave-b","compare-run-a","compare-run-b","compare-conclusion"]
-      .map(id=>$(id).value).concat($("comparison-panel").dataset.view,$("compare-healthy-reference").checked,state.dataset?.sha256,state.mapping));
+      .map(id=>$(id).value).concat($("comparison-panel").dataset.view,$("compare-healthy-reference").checked,
+        $("compare-use-agent").checked,$("fault-use-agent").checked,state.dataset?.sha256,state.mapping));
   }
   return {catalog,apply,selection,continuation};
 })();

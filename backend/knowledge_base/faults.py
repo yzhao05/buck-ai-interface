@@ -164,6 +164,60 @@ def _observations(profile, detection, lang):
             continue
         prefix = ("末段 A → B · ", "Tail A → B · ")[lang]
         observations.append(f"{prefix}{metric} {a:.5g} → {b:.5g} {unit}")
+    evidence = detection.get("evidence", {})
+    code = profile["code"]
+    if code in {"capacitor_open", "intermittent_contact"}:
+        load = evidence.get("reference_load_ohm")
+        fraction = evidence.get("open_cycle_fraction")
+        if load is not None and fraction is not None:
+            observations.append((f"健康参考估算负载 {load:.3g} Ω，异常后 {fraction:.1%} 的周期同时满足开路斜率和纹波条件。",
+                                 f"Estimated reference load {load:.3g} Ω. Both open-path tests passed in {fraction:.1%} of post-event cycles.")[lang])
+    elif code in {"capacitor_leakage", "output_load_step", "capacitance_loss", "capacitor_esr"}:
+        if all(key in evidence for key in ("port_r_ratio", "port_c_ratio", "port_g_change")):
+            r, c, g = (evidence[k] for k in ("port_r_ratio", "port_c_ratio", "port_g_change"))
+            observations.append((f"端口拟合 B/A · 串联阻抗 {r:.3g} 倍，等效容量 {c:.3g} 倍，电导变化 {g:+.1%}",
+                                 f"Port fit B/A · series resistance {r:.3g}×, effective capacitance {c:.3g}×, conductance change {g:+.1%}")[lang])
+        if "voltage_step_ratio" in evidence and "shunt_current_A" in evidence:
+            extra, jump = evidence["shunt_current_A"], evidence["voltage_step_ratio"]
+            observations.append((f"估计附加电流 {extra:.3g} A，初始压降为等效外接负载预期值的 {jump:.1%}",
+                                 f"Estimated additional current {extra:.3g} A. Initial drop is {jump:.1%} of the expected external load step.")[lang])
+    elif code in {"core_damage", "shorted_turns", "diode_short", "mosfet_open"}:
+        if "slope_contrast_ratio" in evidence:
+            gain = evidence["slope_contrast_ratio"]
+            observations.append((f"高低电平电流斜率差 · 待测 / 健康 {gain:.3g} 倍",
+                                 f"High/low current slope contrast · test / healthy {gain:.3g}×")[lang])
+        if code in {"core_damage", "shorted_turns"} and "on_slope_decay_delta" in evidence:
+            decay = evidence["on_slope_decay_delta"]
+            late = evidence.get("late_on_slope_decay_delta")
+            if late is None:
+                observations.append((f"高电平内归一化斜率衰减量 · 相对健康的差值 {decay:+.3g}",
+                                     f"Normalized high-gate slope decay · difference from healthy {decay:+.3g}")[lang])
+            else:
+                observations.append((f"高电平内归一化斜率衰减量 · 相对健康的差值，前窗 {decay:+.3g}，后窗 {late:+.3g}",
+                                     f"Normalized high-gate slope decay vs healthy · early {decay:+.3g}, later {late:+.3g}")[lang])
+            if "in_phase_delta" in evidence:
+                phase = evidence["in_phase_delta"]
+                summary = (f"PWM 与电流基波同相分量相对健康变化 {phase:+.3g}",
+                           f"PWM/current fundamental in-phase change vs healthy {phase:+.3g}")[lang]
+                if "early_port_c_ratio" in evidence:
+                    early, tail_c = evidence["early_port_c_ratio"], evidence["port_c_ratio"]
+                    summary += (f"。端口容量比前窗 {early:.3g}，末段 {tail_c:.3g}，请核对拟合稳定性。",
+                                f". Port capacitance ratio early {early:.3g}, tail {tail_c:.3g}. Verify fit stability.")[lang]
+                observations.append(summary)
+        if code in {"diode_short", "mosfet_open"} and "off_slope_normalized" in evidence:
+            off = evidence["off_slope_normalized"]
+            observations.append((f"低电平电流斜率 / 健康高低电平斜率差 {off:.3g}",
+                                 f"Low-gate slope / healthy high-low slope contrast {off:.3g}")[lang])
+    if "candidates_before_physics" in evidence:
+        count = int(evidence["candidates_before_physics"])
+        observations.append((f"波形模板给出 {count} 个候选，经物理特征核对后保留此项。",
+                             f"Physical checks narrowed {count} waveform matches to this candidate.")[lang])
+    if evidence.get("secondary_template_check"):
+        observations.append(("该模板在首轮候选之外，端口拟合和开关斜率交叉核对后选入。请复核工况。",
+                             "This template lay outside the initial shortlist. Port and slope checks agree. Verify operating conditions.")[lang])
+    if evidence.get("extended_reference_check"):
+        observations.append(("健康电流偏离原标定范围，已额外核对参考波形的端口拟合和门极平台斜率。请复核工况。",
+                             "Reference current exceeds the original calibration range. Port and slope checks passed. Verify operating conditions.")[lang])
     return observations
 
 

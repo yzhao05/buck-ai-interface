@@ -374,5 +374,13 @@ function createComparisonTrends(parts, pointFor, statuses, recordLabel) {
     }
     draw();
   }
-  return {render,hide:()=>{resetFile(); charts.replaceChildren();}};
+  function clearWorkspace() {
+    resetFile();
+    scope=undefined; catalog=null; recordGroup=null; runs=[]; visibleRuns=[];
+    records.replaceChildren(); charts.replaceChildren(); get("screen").replaceChildren();
+    get("screen").hidden=true; get("local-source").hidden=true;
+    get("local-name").textContent=""; get("group").replaceChildren();
+    get("count").textContent="0 / 0";
+  }
+  return {render,clearWorkspace,hide:()=>{resetFile(); charts.replaceChildren();}};
 }

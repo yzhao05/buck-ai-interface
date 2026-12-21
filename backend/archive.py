@@ -75,6 +75,14 @@ class BaselineUpdate(StrictModel):
     manuals: ManualLimits | None = None
 
 
+class BaselineLookup(StrictModel):
+    device: DeviceName
+
+
+class DeviceBaselineUpdate(BaselineUpdate):
+    device: DeviceName
+
+
 class SavedConversation(StrictModel):
     id: UUID
     updated: int = Field(ge=0, le=9007199254740991)
@@ -139,37 +147,50 @@ class ArchiveStore:
         row = db.execute("SELECT revision FROM archive_versions WHERE owner=? AND id=?", (owner, identifier)).fetchone()
         return row['revision'] if row else None
 
-    def csv_inventory(self, owner):
+    @staticmethod
+    def _uploads(row):
+        epoch = row["epoch"]
+        uploads = {}
+        if row["attached_sha"] and row["attached_name"] and row["source_type"] in (None, "null") and (row["attached_epoch"] or 0) == epoch:
+            uploads[(row["device"] or "", row["attached_sha"])] = dict(device=row["device"] or "",
+                sha256=row["attached_sha"], filename=row["attached_name"], created=0, epoch=epoch)
+        for w in json.loads(row["waves"] or "[]"):
+            key = (w.get("device", ""), w["sha256"])
+            if w.get("epoch", 0) == epoch and w["created"] >= uploads.get(key, {}).get("created", 0):
+                uploads[key] = dict(device=key[0], sha256=w["sha256"], filename=w["filename"],
+                                    created=w["created"], epoch=epoch)
+        return uploads
+
+    _upload_query = """SELECT id, deleted,
+        coalesce(json_extract(payload,'$.file_epoch'),0) AS epoch,
+        coalesce(json_extract(payload,'$.updated'),0) AS updated,
+        json_extract(payload,'$.device_catalog.waves') AS waves,
+        json_extract(payload,'$.attachment.dataset.sha256') AS attached_sha,
+        json_extract(payload,'$.attachment.dataset.filename') AS attached_name,
+        json_extract(payload,'$.attachment.device') AS device,
+        json_extract(payload,'$.attachment.csvEpoch') AS attached_epoch,
+        json_type(payload,'$.attachment.deviceSource') AS source_type
+        FROM conversations WHERE owner=?"""
+
+    def csv_inventory(self, owner, device=None):
         with self.connect() as db:
             db.execute("BEGIN")
             records = {}
-            for row in db.execute("""SELECT id, deleted,
-                    coalesce(json_extract(payload,'$.file_epoch'),0) AS epoch,
-                    coalesce(json_extract(payload,'$.updated'),0) AS updated,
-                    json_extract(payload,'$.device_catalog.waves') AS waves,
-                    json_extract(payload,'$.attachment.dataset.sha256') AS attached_sha,
-                    json_extract(payload,'$.attachment.dataset.filename') AS attached_name,
-                    json_extract(payload,'$.attachment.device') AS device,
-                    json_extract(payload,'$.attachment.csvEpoch') AS attached_epoch,
-                    json_type(payload,'$.attachment.deviceSource') AS source_type
-                    FROM conversations WHERE owner=?""", (owner,)):
-                epoch = row["epoch"]
-                # The menu needs upload ownership, not mapping revisions, chat messages or result snapshots.
-                uploads = {}
-                if row["attached_sha"] and row["attached_name"] and row["source_type"] in (None, "null") and (row["attached_epoch"] or 0) == epoch:
-                    uploads[(row["device"] or "", row["attached_sha"])] = dict(device=row["device"] or "",
-                        sha256=row["attached_sha"], filename=row["attached_name"], created=0, epoch=epoch)
-                for w in json.loads(row["waves"] or "[]"):
-                    key = (w["device"], w["sha256"])
-                    if w.get("epoch", 0) == epoch and w["created"] >= uploads.get(key, {}).get("created", 0):
-                        uploads[key] = dict(device=w["device"], sha256=w["sha256"], filename=w["filename"],
-                                            created=w["created"], epoch=epoch)
-                records[row["id"]] = dict(id=row["id"], deleted=bool(row["deleted"]), file_epoch=epoch,
-                                          updated=row["updated"], uploads=list(uploads.values()), files=[])
+            scoped_names = {}
+            for row in db.execute(self._upload_query, (owner,)):
+                uploads = self._uploads(row)
+                if device is not None:
+                    # A shared blob can have a different filename in each workspace.
+                    for _, sha in uploads:
+                        scoped_names[row["id"], sha] = uploads.get((device, sha), {}).get("filename")
+                records[row["id"]] = dict(id=row["id"], deleted=bool(row["deleted"]), file_epoch=row["epoch"],
+                    updated=row["updated"], uploads=[u for u in uploads.values() if device is None or u["device"] == device], files=[])
             for row in db.execute("SELECT id,epoch,sha,filename FROM files WHERE owner=?", (owner,)):
                 record = records.get(row["id"])
                 if record and not record["deleted"] and record["file_epoch"] == row["epoch"]:
-                    record["files"].append(dict(sha256=row["sha"], filename=row["filename"]))
+                    name = scoped_names.get((row["id"], row["sha"]), None if device else row["filename"])
+                    if name is not None:
+                        record["files"].append(dict(sha256=row["sha"], filename=name))
             return list(records.values())
 
     def get(self, owner, identifier, verify=True):
@@ -362,7 +383,7 @@ class ArchiveStore:
             # An unavailable archive is not proof of a second copy.
             return set()
 
-    def file(self, owner, identifier, sha, epoch=None):
+    def file(self, owner, identifier, sha, epoch=None, device=None):
         with self.connect() as db:
             if epoch is not None:
                 db.execute("BEGIN")
@@ -371,6 +392,11 @@ class ArchiveStore:
                     raise HTTPException(410, "Archived CSV was cleared or deleted")
                 if generation["epoch"] != epoch:
                     raise HTTPException(404, "Archived CSV generation not found")
+                if device is not None:
+                    uploads = self._uploads(db.execute(self._upload_query + " AND id=?", (owner,identifier)).fetchone())
+                    # Only legacy files with no device association belong to the default workspace.
+                    if (device, sha) not in uploads and (device or any(digest == sha for _, digest in uploads)):
+                        raise HTTPException(404, "Archived CSV not found in this workspace")
             row = db.execute("SELECT raw FROM files WHERE owner=? AND id=? AND sha=?",(owner,identifier,sha)).fetchone()
             if row is None: raise HTTPException(404,"Archived CSV not found")
             if hashlib.sha256(row["raw"]).hexdigest()!=sha: raise HTTPException(409,"Archived CSV checksum failed")
@@ -392,9 +418,9 @@ def index(account=Depends(owner), x_archive_protocol: str = Header(default='')):
 
 
 @router.get("/csv-inventory")
-def csv_inventory(response: Response, account=Depends(owner)):
+def csv_inventory(response: Response, device: DeviceName | None = None, account=Depends(owner)):
     response.headers["Cache-Control"] = "private, no-store"
-    return {"conversations": store.csv_inventory(account)}
+    return {"conversations": store.csv_inventory(account, device)}
 
 
 @router.get("/baseline-manuals")
@@ -438,6 +464,18 @@ def save_device_baseline(body: BaselineUpdate, device: DeviceName = "", account=
             payload["manuals"] = rules
         db.execute("INSERT OR REPLACE INTO device_baselines VALUES (?,?,?,?)", (account, device, revision, json.dumps(payload)))
     return {"revision": revision, **payload}
+
+
+# Keep the same ownership checks, records and revision lock for clients that
+# need to send the device in JSON instead of a URL query through a proxy.
+@router.post("/baselines/read")
+def read_baseline_json(body: BaselineLookup, response: Response, account=Depends(owner)):
+    return get_device_baseline(response, body.device, account)
+
+
+@router.post("/baselines/save")
+def save_baseline_json(body: DeviceBaselineUpdate, account=Depends(owner)):
+    return save_device_baseline(body, body.device, account)
 
 
 @router.get("/conversations/{identifier}")

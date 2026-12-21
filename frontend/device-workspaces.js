@@ -55,6 +55,22 @@ window.BuckDevices = (() => {
     if (!existing) change({waves:[{...data,id:archivedWave?.id || crypto.randomUUID(),
       created:archivedWave?.created ?? restoring?.created ?? Date.now()}]});
   }
+  // Old jobs may lack a workspace tag. Only infer it from unambiguous uploads
+  // in this conversation, never from the currently selected workspace.
+  function runDevice(record, run) {
+    const {jobs={},waves=[]}=catalog(record);
+    if (Object.hasOwn(jobs,run.id)) return jobs[run.id];
+    const sha=run.dataset?.sha256 || run.result?.file_sha256;
+    // Clearing a default-only conversation advances the generation to the
+    // clear timestamp. A re-upload cannot reassign an earlier saved result.
+    const epoch=record?.file_epoch || 0;
+    if (!sha || run.created<epoch) return "";
+    const owners=new Set(waves.filter(w=>(w.epoch || 0)===epoch && w.sha256===sha).map(w=>w.device || ""));
+    const a=record?.attachment;
+    if (!a?.deviceSource && a?.dataset?.sha256===sha && (a.csvEpoch || 0)===epoch) owners.add(a.device || "");
+    if (owners.size>1) return null;
+    return owners.size ? owners.values().next().value : "";
+  }
   function recordsFor(record) {
     const c=catalog(record), epoch=record.file_epoch || 0;
     const rows=(c.waves || []).filter(w=>w.epoch===epoch);
@@ -65,8 +81,10 @@ window.BuckDevices = (() => {
     };
     const a=record.attachment;
     if (a && !a.deviceSource && (a.csvEpoch || 0)===epoch) fallback(a.dataset,a.mapping,"attachment",record.updated,a.device || "");
-    for (const run of record.experiments || []) if (!epoch && !Object.hasOwn(c.jobs || {},run.id)) fallback(run.dataset,run.result.mapping,
-      "run-"+run.id,run.created,c.jobs?.[run.id] || "");
+    for (const run of record.experiments || []) if (!epoch && !Object.hasOwn(c.jobs || {},run.id)) {
+      const owner=runDevice(record,run);
+      if (owner!==null) fallback(run.dataset,run.result.mapping,"run-"+run.id,run.created,owner);
+    }
     return rows.map(w=>({...w,id:record.id+":"+w.id,conversationId:record.id}));
   }
   function listWaves() {
@@ -77,11 +95,21 @@ window.BuckDevices = (() => {
     return [...unique.values()];
   }
   function listRuns() {
-    return sources().flatMap(r=>(r.experiments || []).filter(run=>(catalog(r).jobs?.[run.id] || "")===selected())
+    return sources().flatMap(r=>(r.experiments || []).filter(run=>runDevice(r,run)===selected())
       .map(run=>({...run,conversationId:r.id}))).sort((a,b)=>b.created-a.created || a.id.localeCompare(b.id));
   }
   function ownsRun(id,record=activeConversation) {
-    return (catalog(record).jobs?.[id] || "")===selected();
+    // The result menu also includes records just merged by a background sync.
+    // Look up those runs in the same record that supplied their workspace tags.
+    const run=record?.experiments?.find(item=>item.id===id);
+    if (record && record===activeConversation && !Object.hasOwn(catalog(record).jobs || {},id)) {
+      const synced=conversationCache.get(record.id);
+      if (synced && synced!==record && (!run || Object.hasOwn(catalog(synced).jobs || {},id))) {
+        const remote=synced.experiments?.find(item=>item.id===id);
+        if (remote) return runDevice(synced,remote)===selected();
+      }
+    }
+    return runDevice(record,run || {id})===selected();
   }
   function waveById(id) {
     const w=listWaves().find(w=>w.id===id);
@@ -93,21 +121,46 @@ window.BuckDevices = (() => {
     if (state.csvFile && state.dataset?.sha256===w.sha256) return state.csvFile;
     return historicalCsvFile({...w,prefix:conversationPrefix,scope:current().scope});
   }
+  async function comparisonSource(w) {
+    if (w.device!==selected()) throw new Error(tr("所选波形已不可用，请重新选择。"));
+    if (serverArchiveOnly() && archiveEnabled && state.connected && archiveComparisonBackend===base && archiveKey) {
+      return {archiveSource:{conversation_id:w.conversationId,epoch:w.epoch,sha256:w.sha256,
+        ...(workspaceArchiveBackend===base ? {source_device:w.device} : {}),
+        filename:restoredCsvName(w.filename)}};
+    }
+    return {file:await loadFile(w.id)};
+  }
+  async function comparisonRequest(action, waves, body=new FormData(), {signal,timeout=CSV_TIMEOUT_MS}={}) {
+    const scope=current().scope;
+    let archiveCode="";
+    for (const [index,wave] of waves.entries()) {
+      if (wave.device!==undefined && wave.device!==selected()) throw new Error(tr("所选波形已不可用，请重新选择。"));
+      const suffix=waves.length===1 ? "" : index===0 ? "_a" : "_b";
+      if (wave.archiveSource) {
+        archiveCode=archiveKey;
+        body.append("source"+suffix,JSON.stringify(wave.archiveSource));
+      } else {
+        if (!wave.file || await csvDigest(wave.file)!==wave.sha256)
+          throw new Error(tr("所选波形已不可用，请重新选择。"));
+        body.append("file"+suffix,wave.file,wave.filename);
+      }
+      body.append("mapping"+suffix,JSON.stringify(wave.mapping));
+    }
+    signal?.throwIfAborted();
+    if (current().scope!==scope) throw new Error(tr("所选波形已不可用，请重新选择。"));
+    return api("/api/comparisons/"+action,{method:"POST",body,archiveCode,timeout,signal});
+  }
   async function loadWave(id) {
     const w=waveById(id), scope=current().scope;
     const local=state.dataset?.sha256===w.sha256 && mapKey(state.mapping)===mapKey(w.mapping) && state.summary;
-    let file;
-    try {file=await loadFile(id);}
-    catch(error) {if (!local) throw error;file=null;}
+    let source;
+    try {source=await comparisonSource(w);}
+    catch(error) {if (!local) throw error;source={file:null};}
     if (current().scope!==scope) throw new Error(tr("所选波形已不可用，请重新选择。"));
-    let summary=local;
-    if (!summary) {
-      const form=new FormData();
-      form.append("file",file,w.filename);form.append("mapping",JSON.stringify(w.mapping));
-      summary=await api("/api/comparisons/waveform",{method:"POST",body:form,timeout:CSV_TIMEOUT_MS});
-      if (current().scope!==scope) throw new Error(tr("所选波形已不可用，请重新选择。"));
-    }
-    return {...w,file,summary,chart:summary.chart};
+    const wave={...w,...source};
+    const summary=local || await comparisonRequest("waveform",[wave]);
+    if (current().scope!==scope) throw new Error(tr("所选波形已不可用，请重新选择。"));
+    return {...wave,summary,chart:summary.chart};
   }
   function closeList() {
     $("device-workspace-list").hidden=true;
@@ -205,6 +258,11 @@ window.BuckDevices = (() => {
     if (marks.get(name)?.closed) setClosed(name,false,marks);
     activate(name);
   }
+  function commitSelection() {
+    const name=input().value.trim().normalize("NFC");
+    if (name!==selected()) switchTo(name);
+    return name===selected();
+  }
   function activate(name) {
     const comparing=$("comparison-mode")?.value==="compare" && !$("analysis-panel").hidden;
     if (name) change({names:[name]});
@@ -254,5 +312,6 @@ window.BuckDevices = (() => {
       }
     });
   }
-  return {bind,refresh,current,availableWorkspace,listWaves,listRuns,loadWave,loadFile,mergeCatalog,rememberWave,jobStarted,ownsRun,mapKey};
+  return {bind,refresh,current,commitSelection,availableWorkspace,listWaves,listRuns,loadWave,loadFile,comparisonSource,comparisonRequest,
+    mergeCatalog,rememberWave,jobStarted,ownsRun,mapKey};
 })();

@@ -47,7 +47,7 @@ from . import plecs_bridge, plecs_execution
 from .plecs_help import companion_command, connection_outcome, manual_help
 from . import simulation_analysis
 from .schemas import FitOptions
-from . import agent_tasks, harness_runtime
+from . import agent_tasks, harness_runtime, fault_agent, fault_v2, fault_v2_fit
 from pydantic import BaseModel, Field
 from .data import MAX_BYTES, analyze, read_csv, suggest_mapping
 from .task_worker import Worker, Stopped
@@ -84,7 +84,9 @@ rate = defaultdict(deque)
 pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="buck-fit")
 diagnostic_slot = threading.Lock()
 dataset_parse_slot = threading.Lock()
-comparison_parse_queue = asyncio.Lock()
+# Switching workspaces can start an upload while the previous preview still
+# owns the parser. Queue before reading the uploaded bytes into memory.
+csv_parse_queue = asyncio.Lock()
 TTL = 3600
 foreground_tasks = defaultdict(set)
 direct_simulations = defaultdict(set)
@@ -203,11 +205,15 @@ def archive_destination(key, target):
     return archive.owner(key), target
 
 
-class ArchivedCsv(StrictModel):
+class ArchiveFileRef(StrictModel):
     conversation_id: uuid.UUID
+    source_device: archive.DeviceName | None = None
     epoch: int = Field(ge=0, le=9007199254740991)
     sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
     filename: str = Field(min_length=1, max_length=500)
+
+
+class ArchivedCsv(ArchiveFileRef):
     copy_epoch: int | None = Field(default=None, ge=0, le=9007199254740991)
     device: archive.DeviceName = ""
 
@@ -229,7 +235,7 @@ def add_dataset(raw, name, owner, *, reference=False, reference_purpose="diagnos
         account, target = destination or (None, None)
         if archived:
             account, source = archived
-            raw = archive.store.file(account, str(source.conversation_id), source.sha256, source.epoch)
+            raw = archive.store.file(account, str(source.conversation_id), source.sha256, source.epoch, source.source_device)
             copy_source = archive.CsvSource(str(source.conversation_id), source.epoch)
             if source.copy_epoch is not None:
                 target = ArchiveTarget(epoch=source.copy_epoch, device=source.device)
@@ -336,6 +342,7 @@ def health():
         available.append("gpt-6.1-terra")
     return {"status": "ok", "version": "0.1.0", "chat_mode": available[0] if available else "unavailable",
             "archive_dataset_import": True, "archive_csv_upload": True, "archive_dataset_commit": True,
+            "archive_comparison": True, "workspace_archive": True,
             "chat_models": available, "openai_connector": connector, "csv_upload_gzip": True,
             "model": "gpt-6.1-terra" if available == ["gpt-6.1-terra"] else os.getenv("DEEPSEEK_MODEL", "deepseek-flash"), "requires_token": bool(TOKEN), "app_auth_header": APP_TOKEN_HEADER,
             "pann_available": pann_available(),
@@ -372,10 +379,11 @@ async def upload(file: UploadFile = File(...), owner: str = Depends(foreground),
             if not destination or backup_conversation_id is None or backup_epoch is None:
                 raise HTTPException(422, "Invalid CSV backup source")
             source = archive.CsvSource(str(backup_conversation_id), backup_epoch, browser_backup=True)
-        raw = await read_csv_upload(file)
-        return await run_dataset_write(add_dataset, raw, Path(file.filename).name, owner, reference=reference,
-                                       reference_purpose=reference_purpose, keep_dataset_id=keep_dataset_id,
-                                       destination=destination, copy_source=source)
+        async with csv_parse_queue:
+            raw = await read_csv_upload(file)
+            return await run_dataset_write(add_dataset, raw, Path(file.filename).name, owner, reference=reference,
+                                           reference_purpose=reference_purpose, keep_dataset_id=keep_dataset_id,
+                                           destination=destination, copy_source=source)
     finally:
         await file.close()
 
@@ -392,17 +400,26 @@ async def restore_dataset(body: ArchivedCsv, owner: str = Depends(foreground), a
         raise HTTPException(422, "请上传 .csv 文件。")
     if reference and body.copy_epoch is not None:
         raise HTTPException(422, "Reference imports cannot create archive copies")
-    if body.copy_epoch is not None and body.conversation_id == uuid.UUID(owner):
-        raise HTTPException(422, "Cannot copy an archive into itself")
-    return await run_dataset_write(add_dataset, None, name, owner, archived=(account, body),
-                                   keep_dataset_id=keep_dataset_id, reference=reference)
+    if body.copy_epoch is not None:
+        if body.source_device is not None and body.device != body.source_device:
+            raise HTTPException(422, "Cannot copy a CSV across device workspaces")
+        if body.conversation_id == uuid.UUID(owner):
+            raise HTTPException(422, "Cannot copy an archive into itself")
+        # Legacy clients only send the target workspace. The source must
+        # still contain this CSV in that workspace before we create a copy.
+        if body.source_device is None:
+            body = body.model_copy(update={"source_device": body.device})
+    async with csv_parse_queue:
+        return await run_dataset_write(add_dataset, None, name, owner, archived=(account, body),
+                                       keep_dataset_id=keep_dataset_id, reference=reference)
 
 
 @app.post("/api/datasets/{identifier}/archive")
 async def retain_dataset(identifier: str, target: ArchiveTarget, owner: str = Depends(foreground), account=Depends(archive.owner)):
     """Retain an already validated Agent selection or a remapped borrowed waveform."""
     throttle(owner, "retain-dataset", 12)
-    return await run_dataset_write(_retain_dataset, identifier, target, owner, account)
+    async with csv_parse_queue:
+        return await run_dataset_write(_retain_dataset, identifier, target, owner, account)
 
 
 @csv_processing_slot()
@@ -497,9 +514,10 @@ async def export_pdf(body: ReportRequest, owner: str = Depends(foreground)):
 async def demo(owner: str = Depends(foreground), target: ArchiveTarget | None = None,
                x_archive_key: str | None = Header(None)):
     throttle(owner, "upload", 8)
-    raw = await asyncio.to_thread((ROOT / "examples" / "plecs_buck_case16a.csv").read_bytes)
-    return await run_dataset_write(add_dataset, raw, "PLECS · Case16A.csv", owner,
-                                   destination=archive_destination(x_archive_key, target))
+    async with csv_parse_queue:
+        raw = await asyncio.to_thread((ROOT / "examples" / "plecs_buck_case16a.csv").read_bytes)
+        return await run_dataset_write(add_dataset, raw, "PLECS · Case16A.csv", owner,
+                                       destination=archive_destination(x_archive_key, target))
 
 
 @app.post("/api/reports/comparison/pdf")
@@ -509,39 +527,52 @@ async def export_comparison_pdf(body: ComparisonReport, owner: str = Depends(for
                     headers={"Content-Disposition": 'attachment; filename="buck-comparison.pdf"'})
 
 
-async def comparison_wave(file: UploadFile, mapping_json: str):
-    if not (file.filename or "").lower().endswith(".csv"):
+async def comparison_wave(file: UploadFile | None, mapping_json: str, source: str | None, key: str | None):
+    if (file is None) == (source is None):
+        raise HTTPException(422, "请选择一个 CSV 文件或一条存档记录。")
+    ref = ArchiveFileRef.model_validate_json(source) if source is not None else None
+    filename = ref.filename if ref else file.filename
+    if not (filename or "").lower().endswith(".csv"):
         raise HTTPException(422, "请上传 .csv 文件。")
     mapping = Mapping.model_validate_json(mapping_json)
-    raw = await read_csv_upload(file)
-    return await run_in_threadpool(read_csv, raw, Path(file.filename).name), mapping
+    if ref:
+        # Read-only, scoped to the archive owner and the selected file generation.
+        account = archive.owner(key or "")
+        raw = await run_in_threadpool(archive.store.file, account, str(ref.conversation_id), ref.sha256, ref.epoch, ref.source_device)
+    else:
+        raw = await read_csv_upload(file)
+    return await run_in_threadpool(read_csv, raw, Path(filename).name), mapping
 
 
 @asynccontextmanager
 async def comparison_parse():
     # One page can request A and B concurrently. Queue these previews while
     # sharing the existing CSV parser's peak-memory guard with other uploads.
-    async with comparison_parse_queue:
+    async with csv_parse_queue:
         with csv_processing_slot():
             yield
 
 
 @app.post("/api/comparisons/waveform")
-async def comparison_preview(file: UploadFile, mapping: str = Form(max_length=12000), owner: str = Depends(foreground)):
+async def comparison_preview(file: UploadFile | None = File(None), mapping: str = Form(max_length=12000),
+                             source: str | None = Form(None, max_length=4096),
+                             x_archive_key: str | None = Header(None), owner: str = Depends(foreground)):
     """Compute the archived file's summary without replacing the current experiment's CSV."""
     throttle(owner, "comparison-preview", 30)
     try:
         async with comparison_parse():
-            data, selected = await comparison_wave(file, mapping)
+            data, selected = await comparison_wave(file, mapping, source, x_archive_key)
             return await run_in_threadpool(analyze, data, selected)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     finally:
-        await file.close()
+        if file is not None:
+            await file.close()
 
 
 @app.post("/api/comparisons/model-reference")
-async def model_reference(file: UploadFile, mapping: str = Form(max_length=12000),
+async def model_reference(file: UploadFile | None = File(None), mapping: str = Form(max_length=12000),
+                          source: str | None = Form(None, max_length=4096), x_archive_key: str | None = Header(None),
                           parameters: str = Form(max_length=2000), vin: float = Form(gt=0, le=2000),
                           resistance_ohm: float = Form(gt=0.01, le=100000),
                           frequency_hz: float = Form(ge=100, le=2000000), owner: str = Depends(foreground)):
@@ -550,28 +581,66 @@ async def model_reference(file: UploadFile, mapping: str = Form(max_length=12000
         baseline = archive.BaselineParameters.model_validate_json(parameters)
         options = FitOptions(vin=vin, resistance_ohm=resistance_ohm, frequency_hz=frequency_hz)
         async with comparison_parse():
-            data, selected = await comparison_wave(file, mapping)
+            data, selected = await comparison_wave(file, mapping, source, x_archive_key)
             return await compute("replay", data, selected, baseline, options)
     except (ValueError, ArithmeticError) as exc:
         raise HTTPException(422, str(exc)) from exc
     finally:
-        await file.close()
+        if file is not None:
+            await file.close()
+
+
+async def fault_result(inputs, diagnosis, language, *, owner=None, verified_fits=None):
+    # A/B uses only the selected snapshot. Direct comparison has no run selectors.
+    results = []
+    if owner is not None:
+        with lock:
+            results = [j["result"] for j in reversed(jobs.values())
+                       if j.get("owner") == owner and j.get("status") == "complete" and j.get("result")]
+    trace = diagnosis.pop("_agent_trace", {})
+    diagnosis["agent"] = await fault_agent.decide(
+        *inputs, diagnosis, trace, language=language, verified_fits=verified_fits, results=results)
+    return diagnosis
 
 
 @app.post("/api/comparisons/diagnose")
-async def compare_uploaded_waves(file_a: UploadFile, file_b: UploadFile, mapping_a: str = Form(max_length=12000),
-                                 mapping_b: str = Form(max_length=12000), owner: str = Depends(foreground)):
+async def compare_uploaded_waves(file_a: UploadFile | None = File(None), file_b: UploadFile | None = File(None),
+                                 source_a: str | None = Form(None, max_length=4096),
+                                 source_b: str | None = Form(None, max_length=4096),
+                                 x_archive_key: str | None = Header(None), mapping_a: str = Form(max_length=12000),
+                                 mapping_b: str = Form(max_length=12000), owner: str = Depends(foreground),
+                                 use_agent: bool = Form(False), agent_language: Literal["zh", "en"] = Form("zh"),
+                                 agent_pair: str | None = Form(None, max_length=65536),
+                                 pann_pair: str | None = Form(None, max_length=65536)):
     throttle(owner, "fault-diagnosis", 12)
     try:
         async with comparison_parse():
-            baseline, ref_mapping = await comparison_wave(file_a, mapping_a)
-            subject, mapping = await comparison_wave(file_b, mapping_b)
-            return await compute("fault", subject, mapping, baseline, ref_mapping)
+            baseline, ref_mapping = await comparison_wave(file_a, mapping_a, source_a, x_archive_key)
+            subject, mapping = await comparison_wave(file_b, mapping_b, source_b, x_archive_key)
+            inputs = (subject, mapping, baseline, ref_mapping)
+            diagnosis = await compute("fault", *inputs, include_trace=use_agent, comparison_v2=True)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     finally:
-        await file_a.close()
-        await file_b.close()
+        for file in (file_a, file_b):
+            if file is not None:
+                await file.close()
+    # Release the CSV memory/parse slot before the (optional) network round trip.
+    selected = agent_pair if use_agent and agent_pair is not None else pann_pair
+    sample = reference_fit = None
+    reason = "no_pair"
+    if selected:
+        # Browser archives identify the selected runs, never attest to fit quality.
+        with lock:
+            records = [j["result"] for j in reversed(jobs.values())
+                       if j.get("owner") == owner and j.get("status") == "complete" and j.get("result")]
+        sample, reference_fit, reason = fault_v2_fit.match_fits(
+            *inputs, diagnosis, saved_pair=selected, results=records)
+    fault_v2.assess(diagnosis, diagnosis.pop("_v2_indicators", {}), sample, reference_fit, reason)
+    if use_agent:
+        fits = (sample, reference_fit) if not reason else None
+        return await fault_result(inputs, diagnosis, agent_language, verified_fits=fits)
+    return diagnosis
 
 
 @app.delete("/api/datasets/{identifier}")
@@ -612,9 +681,13 @@ async def fault_diagnosis_route(body: FaultDiagnosisRequest, owner: str = Depend
     current = get_dataset(body.dataset_id, owner)
     reference = get_dataset(body.reference_dataset_id, owner)
     try:
-        return await compute("fault", current, body.mapping, reference, body.reference_mapping)
+        inputs = (current, body.mapping, reference, body.reference_mapping)
+        diagnosis = await compute("fault", *inputs, include_trace=body.use_agent)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+    if body.use_agent:
+        return await fault_result(inputs, diagnosis, body.agent_language, owner=owner)
+    return diagnosis
 
 
 @app.post("/api/analyze")

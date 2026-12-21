@@ -23,6 +23,8 @@ let base = savedValue("buck-api-url") || config.apiBaseUrl || (local ? location.
 let accessToken = savedToken(base);
 let gzipCsvBackend = null;
 let archiveDatasetBackend = null;
+let archiveComparisonBackend = null;
+let workspaceArchiveBackend = null;
 let archiveUploadBackend = null;
 let archiveCommitBackend = null;
 let sessionId = crypto.randomUUID();
@@ -447,6 +449,8 @@ async function connect() {
     $("connection-status").replaceChildren(document.createElement("i"), window.BuckI18n.node("后端已连接"));
     gzipCsvBackend = health.csv_upload_gzip === true ? base : null;
     archiveDatasetBackend = health.archive_dataset_import === true ? base : null;
+    archiveComparisonBackend = health.archive_comparison === true ? base : null;
+    workspaceArchiveBackend = health.workspace_archive === true ? base : null;
     archiveUploadBackend = health.archive_csv_upload === true ? base : null;
     archiveCommitBackend = health.archive_dataset_commit === true ? base : null;
     setChatModels(health);
@@ -623,6 +627,8 @@ async function uploadCsvDataset(file,signal,{keep,reference=false,epoch,stageOnl
 }
 async function importData(file = null, entry = null, confirmedMapping = null, deviceSource = null, progress = "") {
   if (historyLocked()) return;
+  const scope=BuckDevices.current().scope;
+  if (entry?.scope && entry.scope!==scope) return;
   // An explicit import belongs to the latest clear generation already received
   // locally. A later clear during this request must still invalidate this file.
   const uploadEpoch=csvImportEpoch(entry);
@@ -647,6 +653,7 @@ async function importData(file = null, entry = null, confirmedMapping = null, de
         keep:supportsArchiveWrites() ? state.dataset?.dataset_id : null});
     }
     signal.throwIfAborted();
+    if (scope!==BuckDevices.current().scope) return;
     if ((readConversation(activeConversation.id)?.file_epoch || 0)>uploadEpoch ||
         savedValue(conversationPrefix+"deleted:"+activeConversation.id))
       throw new Error("此 CSV 所属会话已删除或数据已清除，请重新选择。");
@@ -1905,11 +1912,12 @@ async function importCsvFiles(input) {
   // Snapshot the FileList before importData clears the picker. CSV parsing
   // is serialized on the server and each file gets its own deadline.
   const files=Array.from(input);
-  if (historyLocked() || !files.length) return;
+  if (historyLocked() || !files.length || !BuckDevices.commitSelection()) return;
   if (files.length===1) return importData(files[0]);
-  const batch=taskBatch, failures=[];
+  const batch=taskBatch, failures=[], scope=BuckDevices.current().scope;
   let archived=0;
   for (const [index,file] of files.entries()) {
+    if (scope!==BuckDevices.current().scope) return;
     const progress=`${index+1}/${files.length} · `;
     let result=await importData(file,null,null,null,progress);
     if (batch!==taskBatch) return;
@@ -1923,6 +1931,7 @@ async function importCsvFiles(input) {
       } catch {return;}
       if (batch!==taskBatch) return;
       state.busy=false;
+      if (scope!==BuckDevices.current().scope) {status.hidden=true;controls();return;}
       result=await importData(file,null,null,null,progress);
     }
     if (batch!==taskBatch) return;

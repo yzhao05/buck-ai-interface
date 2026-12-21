@@ -10,7 +10,7 @@ CONTRAST = {
     "capacitance_loss": "capacitor_esr", "capacitor_esr": "capacitance_loss",
     "winding_open": "diode_open", "diode_open": "winding_open",
     "shorted_turns": "core_damage", "core_damage": "shorted_turns",
-    "mosfet_open": "winding_open", "diode_short": "capacitor_short",
+    "mosfet_open": "diode_short", "diode_short": "mosfet_open",
     "capacitor_short": "diode_short", "mosfet_short": "diode_short",
 }
 
@@ -18,6 +18,13 @@ PROMPT = """
 This comparison includes a paired waveform check. Use the server's fault_review and retrieved case notes.
 Explain the observed event, then each candidate's supporting and contradictory evidence and the closest alternative.
 Use actual A/B units and separate raw peak-to-peak from 5–95% ripple. A plateau ratio is not an ESR estimate.
+When present, slope_contrast_ratio is the B/A ratio of high-minus-low current slopes. on_slope_decay_delta
+compares ramp flattening with the healthy record. port_r_ratio and port_c_ratio are B/A terminal fits.
+late_on_slope_decay_delta checks a separate window. in_phase_delta measures relative PWM/current
+fundamental alignment, not power loss. Compare early_port_c_ratio with the tail before inferring a
+capacitance change. open_cycle_fraction checks both plateau and ripple ratios against reference_load_ohm.
+port_g_change is a fractional change. voltage_step_ratio compares prompt drop to a matched external shunt.
+These are comparative waveform features, not independent PANN estimates or verified component values.
 Whole-waveform recovery and local capacitor-path returns are different. Do not infer damage from a load step.
 Use PANN parameter changes only when permitted by pann_check. A pre-event fit does not describe the fault.
 Review flags, weak parameters and a topology change limit interpretation even if replay error is small.
@@ -63,5 +70,11 @@ def review_context(pair):
     allowed = d.status=="abnormal" and d.knowledge_scope in (None,"matched","ambiguous")
     codes = list(dict.fromkeys(c for c in d.candidates if c in DOC_IDS)) if allowed else []
     contrasts = list(dict.fromkeys(CONTRAST[c] for c in codes if c in CONTRAST and CONTRAST[c] not in codes))
-    return {"scope":d.knowledge_scope,"candidate_ids":[DOC_IDS[c] for c in codes],
-            "contrast_only_ids":[DOC_IDS[c] for c in contrasts],"pann_check":pann_check(pair)}
+    check = pann_check(pair)
+    review = {"scope":d.knowledge_scope, "candidate_ids":[DOC_IDS[c] for c in codes],
+              "contrast_only_ids":[DOC_IDS[c] for c in contrasts], "pann_check":check}
+    if d.v2:
+        review["diagnosis_ids"] = d.v2.d
+        if d.v2.pann_status != "accepted":
+            review["pann_check"] = {"status":d.v2.pann_status, "change_pct":{}}
+    return review

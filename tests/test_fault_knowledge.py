@@ -118,6 +118,58 @@ def test_evidence_observations_do_not_upgrade_a_miss():
         Detection(**dict(result,physical_features={"made_up":1}))
 
 
+@pytest.mark.parametrize("code, indicators", [
+    ("capacitor_leakage", ("端口拟合", "估计附加电流")),
+    ("capacitor_esr", ("端口拟合",)),
+    ("core_damage", ("斜率差", "归一化斜率衰减量")),
+    ("diode_short", ("斜率差", "低电平电流斜率")),
+])
+def test_discrimination_evidence_in_both_languages(code, indicators):
+    answer=case((code,))["assessment"]["diagnosis"]
+    answer["evidence"].update(port_r_ratio=1.7,port_c_ratio=.99,port_g_change=.02,
+                              voltage_step_ratio=.08,shunt_current_A=.5,
+                              slope_contrast_ratio=.61,on_slope_decay_delta=.01,
+                              off_slope_normalized=-.44,candidates_before_physics=3,
+                              extended_reference_check=1)
+    enriched=enrich_diagnosis(answer)
+    Detection.model_validate(enriched)
+    card,=enriched["knowledge_evidence"]
+    zh,en=card["observations"],card["observations_en"]
+    assert len(zh)==len(en)<=8
+    assert all(text in " ".join(zh) for text in indicators)
+    assert "3 个候选" in zh[-2] and "3 waveform matches" in en[-2]
+    assert "复核工况" in zh[-1] and "operating conditions" in en[-1]
+    assert ("Port fit" in " ".join(en)) == code.startswith("capacitor_")
+
+
+@pytest.mark.parametrize("code", ["capacitor_open", "intermittent_contact", "shorted_turns", "core_damage"])
+def test_pair_checks_disclose_measurements_in_both_languages(code):
+    answer=case((code,))["assessment"]["diagnosis"]
+    answer["evidence"].update(reference_load_ohm=5.1, open_cycle_fraction=.95,
+                              slope_contrast_ratio=3.9, on_slope_decay_delta=.92,
+                              late_on_slope_decay_delta=.94, in_phase_delta=.77,
+                              early_port_c_ratio=.96,port_c_ratio=.75,
+                              candidates_before_physics=2,extended_reference_check=1)
+    card,=enrich_diagnosis(answer)["knowledge_evidence"]
+    Detection.model_validate(answer)
+    zh,en=(" ".join(card[field]) for field in ("observations", "observations_en"))
+    if code in {"capacitor_open","intermittent_contact"}:
+        assert "估算负载 5.1 Ω" in zh and "reference load 5.1 Ω" in en
+        assert "95.0%" in zh and "95.0%" in en and "同相" not in zh
+    else:
+        assert "后窗 +0.94" in zh and "later +0.94" in en
+        assert "同相分量" in zh and "in-phase" in en
+        assert all(v in zh and v in en for v in ("+0.77","0.96","0.75"))
+
+
+def test_secondary_template_recheck_is_disclosed():
+    answer=case(("core_damage",))["assessment"]["diagnosis"]
+    answer["evidence"].update(secondary_template_check=1)
+    card,=enrich_diagnosis(answer)["knowledge_evidence"]
+    assert "在首轮候选之外" in card["observations"][-1]
+    assert "outside the initial shortlist" in card["observations_en"][-1]
+
+
 def test_only_source_matched_pann_estimates_are_compared():
     pair=DeviceComparison.model_validate(case())
     assert pann_check(pair)=={"status":"matched_estimates","change_pct":{"C_F":-29.787234},

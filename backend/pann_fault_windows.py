@@ -36,10 +36,13 @@ def _starts(mask, length):
     return np.flatnonzero(np.lib.stride_tricks.sliding_window_view(mask, length).all(axis=1))
 
 
-def refine(signal, matches, evidence, event):
-    """Only narrow existing, in-domain hypotheses when independent tests agree."""
+def refine(signal, matches, evidence, event, *, reference=None):
+    """Check existing hypotheses. Standalone Case C replay defaults to 6 Ω.
+
+    Paired diagnosis always fits the load from the healthy reference.
+    """
     capacitor = set(matches).intersection({"capacitor_open", "intermittent_contact"})
-    if len(matches) < 2 or not (capacitor or set(matches) <= OPEN):
+    if not capacitor and (len(matches) < 2 or not set(matches) <= OPEN):
         return matches
     period = evidence["period_s"]
     data = _cycles(signal, period)
@@ -51,9 +54,27 @@ def refine(signal, matches, evidence, event):
         return matches
     chosen = None
     if capacitor:
-        # At Case C (6 ohm) an open branch makes Vo follow Rload*iL.
-        high = (z > 1) & (dv > 1)
-        normal = (z > 0) & (z < .5) & (dv < .9)
+        if reference is not None:
+            from .fault_discrimination import reference_load
+            load_ohm = reference_load(reference, period)
+            if load_ohm is None:
+                return matches
+        else:
+            load_ohm = 6.
+        # With a disconnected branch Vo follows Rload*iL. Require both
+        # local plateau slopes and whole-cycle ripple to support this.
+        local = z/load_ohm
+        span = dv/(np.maximum(ripple, .15)*load_ohm)
+        times = signal[0, 0] + (np.arange(len(z))[:, None]+(np.arange(16)+.5)/16)*period
+        def levels(a):
+            return np.median(np.interp(times, a[:, 0], a[:, 2]), axis=1)
+        v = levels(signal)
+        healthy_v = levels(reference) if reference is not None else np.median(v[:j-1])
+        powered = (healthy_v > 5.) & (v > .7*healthy_v) & (v < 1.3*healthy_v)
+        valid = powered & (ripple > .15) & np.isfinite(local)
+        high = valid & (local > .14) & (span > .14) & (dv > .8)
+        normal = valid & (local > 0) & (local < .09) & (span < .10) & (dv < .9)
+        opened = valid & (abs(local-1) < .15) & (abs(span-1) < .20) & (dv > 2)
         starts = _starts(high[j:], 3)
         returns = _starts(normal[j:], 3)
         episodes = 0
@@ -66,12 +87,15 @@ def refine(signal, matches, evidence, event):
                 break
             last = later[0]+2
             episodes += 1
-        evidence["recovered_episodes"] = int(episodes)
-        evidence["voltage_ripple_V"] = float(np.median(dv[j:j+5]))
+        fraction = float(np.mean(opened[j:]))
+        evidence.update(recovered_episodes=int(episodes), reference_load_ohm=float(load_ohm),
+                        open_cycle_fraction=fraction, voltage_ripple_V=float(np.median(dv[j:j+5])))
         if episodes >= 2 and len(starts) and starts[0] <= 2:
             chosen = "intermittent_contact"
-        elif np.mean((abs(z[j:]-6) < .9) & (dv[j:] > 2)) > .90 and not len(returns):
+        elif fraction > .90 and not normal[j:].any():
             chosen = "capacitor_open"
+        if chosen in matches and len(matches) > 1:
+            evidence["candidates_before_physics"] = len(matches)
     else:
         pp = float(np.median(ripple[j:]))
         low = off[j:]

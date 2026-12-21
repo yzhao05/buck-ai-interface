@@ -154,3 +154,56 @@ def test_comparison_uploads_are_stateless_and_pdf_uses_selected_pair():
     replay=dict(mapping=no_gate,parameters=json.dumps(baseline),vin=28,resistance_ohm=6,frequency_hz=100000)
     rejected=client.post("/api/comparisons/model-reference",files={"file":waves["file_a"]},data=replay)
     assert rejected.status_code==422 and "PWM" in rejected.json()["detail"]
+
+
+def v2_pair(*codes, **indicators):
+    from backend.fault_v2 import assess
+    from backend.knowledge_base.faults import enrich_diagnosis
+
+    pair = snapshot()
+    answer = dict(status="abnormal", reason="change", candidates=list(codes), evidence={},
+                  interpretation="ambiguous" if len(codes) > 1 else "fault_candidate")
+    pair["assessment"]["diagnosis"] = assess(enrich_diagnosis(answer), indicators)
+    return pair
+
+
+@pytest.mark.parametrize("problem", ["gate", "no_refutation", "missing_card", "unverified",
+                                     "fallback", "uncertain", "altered_stage", "missing_pair"])
+def test_v2_snapshot_rejects_impossible_conclusions(problem):
+    from backend.knowledge_base.faults import DOC_IDS
+
+    pair = v2_pair("output_load_step", "capacitor_leakage", port_r_ratio=1., port_c_ratio=1.,
+                   port_g_change=.3, voltage_step_ratio=1.)
+    if problem == "gate":
+        pair = v2_pair("gate_drive_loss", "gate_source_damage")
+    detection = pair["assessment"]["diagnosis"]
+    stages = detection["v2"]
+    decision = detection["agent"] = dict(status="decided", candidate=detection["candidates"][0],
+        source_ids=[DOC_IDS[c] for c in detection["candidates"]], evidence_ids=list(stages["indicators"]),
+        support=["Measured change"], contradictions=["Other case ruled out"], tools=["lookup_fault"])
+    if problem != "gate":
+        DeviceComparison.model_validate(pair)
+    if problem == "no_refutation":
+        decision["evidence_ids"].remove("voltage_step_ratio")
+    elif problem == "missing_card":
+        decision["source_ids"].pop()
+    elif problem == "unverified":
+        stages["a"] = ["C02"]
+    elif problem in ("fallback", "uncertain"):
+        decision["status"] = problem
+    elif problem == "altered_stage":
+        stages["b"] = ["F07"]
+    elif problem == "missing_pair":
+        stages["pann_status"] = "accepted"
+        pair["runs"][0]["signals"] = []
+    with pytest.raises(ValidationError):
+        DeviceComparison.model_validate(pair)
+
+
+def test_v2_snapshot_allows_honest_abstention_and_legacy_reports():
+    pair = v2_pair("gate_drive_loss")
+    detection = pair["assessment"]["diagnosis"]
+    detection["agent"] = dict(status="fallback", reason="insufficient")
+    assert DeviceComparison.model_validate(pair).assessment.diagnosis.v2.d == ["F12", "F13"]
+    detection.pop("v2")
+    assert DeviceComparison.model_validate(pair).assessment.diagnosis.v2 is None

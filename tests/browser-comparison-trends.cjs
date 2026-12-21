@@ -25,7 +25,7 @@ const {chromium} = require(require.resolve("playwright-core",{paths:[root,path.j
         result:{options:{method:i===0?"integral":"circuit_fit",mode:"FULL_STAGE"},
           parameters:{L_H:L*1e-6,C_F:[391,389,389.5,387,385.5,386,385,382][i]*1e-6,rL_ohm:.27+i*.01,
             rC_ohm:.15+i*.005,ESL_H:22e-9,Ron_ohm:.058,Cw_F:43e-12,R_ohm:6},
-          diagnostics:{unobservable_parameters:i===2?["rL_ohm"]:[]}}
+          diagnostics:{unobservable_parameters:i===2?["rL_ohm"]:[],weak_parameters:["Cw_F"]}}
       }));
       runs[4].dataset.filename=runs[3].dataset.filename;
       BuckDevices.listRuns=()=>[...runs].reverse().concat(runs[0]);
@@ -46,8 +46,8 @@ const {chromium} = require(require.resolve("playwright-core",{paths:[root,path.j
     assert.equal(await find(".trend-chart .chart-legend + svg").count(),2);
     assert.equal(await find(".trend-chart .chart-key.dashed.baseline").count(),2);
     assert(await find(".trend-chart .chart-key").evaluateAll(keys=>keys.every(k=>getComputedStyle(k).borderTopWidth==="0px")));
-    for (const [line,key,color] of [[".trend-series",".chart-key.point","rgb(18, 101, 176)"],
-        [".trend-reference",".chart-key.baseline","rgb(212, 92, 11)"]]) {
+    for (const [line,key,color] of [[".trend-series",".chart-key.point","rgb(16, 126, 113)"],
+        [".trend-reference",".chart-key.baseline","rgb(82, 123, 50)"]]) {
       assert(await find(line).evaluateAll((lines,c)=>lines.every(l=>getComputedStyle(l).stroke===c),color));
       assert(await find(key).evaluateAll((keys,c)=>keys.every(k=>getComputedStyle(k,"::before").background.includes(c)),color));
     }
@@ -67,7 +67,7 @@ const {chromium} = require(require.resolve("playwright-core",{paths:[root,path.j
         ["Ron_ohm","0.058 Ω"],["R_ohm","6 Ω"]]) {
       await option(key).check();
       assert((await series(key).innerText()).includes(expected),key);
-      if (key==="R_ohm") assert.equal(await series(key).locator(".trend-series").evaluate(l=>getComputedStyle(l).stroke),"rgb(0, 0, 0)");
+      if (key==="R_ohm") assert.equal(await series(key).locator(".trend-series").evaluate(l=>getComputedStyle(l).stroke),"rgb(16, 126, 113)");
       assert.equal(await find("#trend-charts svg").count(),2);
       await option(key).uncheck();
     }
@@ -86,6 +86,32 @@ const {chromium} = require(require.resolve("playwright-core",{paths:[root,path.j
     assert(await find("#baseline-form").isVisible());
     assert(await find("#compare-trends").isHidden());
     assert(await find("#compare-parameters").isVisible());
+    const tile = key=>find('#compare-parameters [data-parameter="'+key+'"]');
+    const detail = find(".compare-param-detail");
+    const strip = find(".compare-param-strip");
+    assert.equal(await strip.locator("button").count(),8);
+    assert(await strip.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    assert.equal(await strip.locator("button:first-child").getAttribute("aria-pressed"),"true");
+    assert.equal(await tile("Cw_F").locator("small").innerText(),"Weak");
+    assert.equal(await tile("R_ohm").locator("strong").innerText(),"—");
+    await tile("Cw_F").click();
+    assert.match(await detail.innerText(),/Weakly identifiable/);
+    assert.equal(await detail.locator(".compare-param-baseline").count(),0);
+    await tile("L_H").press("Enter");
+    assert.equal(await tile("L_H").getAttribute("aria-pressed"),"true");
+    assert.match(await detail.innerText(),/Baseline 56/);
+    await find("#language-toggle").click();
+    assert.equal(await tile("L_H").getAttribute("aria-pressed"),"true");
+    assert.match(await detail.innerText(),/主电感/);
+    await find("#language-toggle").click();
+    if (process.env.TREND_PREVIEW) await find("#compare-parameters").screenshot({path:path.join(root,".tmp/fault-params.png")});
+    await page.setViewportSize({width:390,height:844});
+    await tile("R_ohm").click();
+    assert.match(await detail.innerText(),/Fixed/);
+    assert(await strip.evaluate(el=>el.scrollWidth>el.clientWidth && el.scrollLeft>0));
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+    await page.setViewportSize({width:1500,height:1020});
+    assert.deepEqual(await ab(),pair);
     await find("#compare-maintenance").click();
     assert.equal(await series("L_H").locator("circle").count(),2);
     await find("#language-toggle").click();

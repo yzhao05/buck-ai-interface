@@ -86,6 +86,8 @@ class Run(Source):
     pann_completed_epochs: int | None = Field(default=None, ge=0)
     pann_stop_reason: Text | None = None
     pann_fit_end_s: Number | None = None
+    train_end_s: Number | None = None
+    pwm_source: Literal["measured", "controller"] | None = None
     review_reasons: list[Text] = Field(default_factory=list, max_length=32)
 
 
@@ -164,16 +166,100 @@ class FaultCard(Evidence):
     observations_en: list[Text] = Field(max_length=8)
 
 
+class FaultAgentDecision(Evidence):
+    status: Literal["decided", "uncertain", "fallback"]
+    candidate: Text | None = None
+    summary: Text = ""
+    support: list[Text] = Field(default_factory=list, max_length=6)
+    contradictions: list[Text] = Field(default_factory=list, max_length=6)
+    next_check: Text = ""
+    evidence_ids: list[Text] = Field(default_factory=list, max_length=16)
+    observations: list[Text] = Field(default_factory=list, max_length=32)
+    source_ids: list[Text] = Field(default_factory=list, max_length=16)
+    tools: list[Text] = Field(default_factory=list, max_length=4)
+    pann_status: Text = "no_pair"
+    reason: Literal["unavailable", "timeout", "invalid_response", "insufficient", "busy", "error"] | None = None
+
+
+class ComparisonStages(Evidence):
+    version: Literal["V2"]
+    a: list[Text] = Field(max_length=17)
+    b: list[Text] = Field(max_length=17)
+    c: list[Text] = Field(max_length=17)
+    d: list[Text] = Field(max_length=17)
+    pann_status: Literal["accepted", "no_pair", "unverified_pair", "review_only", "condition_mismatch",
+                         "file_or_mapping_mismatch", "not_a_pann_pair", "model_mismatch", "pre_event_only"]
+    fusion_reason: Text
+    decision_reason: Text
+    indicators: dict[Annotated[str, Field(max_length=64)], Number] = Field(max_length=16)
+
+
 class Detection(Evidence):
     status: Literal["normal","abnormal","inconclusive"]
     reason: Text
     interpretation: Text
     event_time_s: Number | None = None
     candidates: list[Text] = Field(default_factory=list, max_length=32)
-    evidence: dict[Annotated[str, Field(max_length=64)], Number] = Field(default_factory=dict,max_length=20)
+    evidence: dict[Annotated[str, Field(max_length=64)], Number] = Field(default_factory=dict,max_length=36)
     physical_features: PhysicalFeatures | None = None
     knowledge_scope: Literal["matched","out_of_domain","too_distant","insufficient","quiet","ambiguous"] | None = None
     knowledge_evidence: list[FaultCard] = Field(default_factory=list, max_length=16)
+    agent: FaultAgentDecision | None = None
+    v2: ComparisonStages | None = None
+
+    @model_validator(mode="after")
+    def coherent_stages(self):
+        # Reports and explanations may come from a reloaded browser. Recheck
+        # internal consistency here, without treating the snapshot as a tool receipt.
+        if not self.v2:
+            return self
+        from .fault_v2 import BY_ID, GATE, stages
+        v = self.v2
+        for stage in (v.a, v.b, v.c, v.d):
+            if len(set(stage)) != len(stage) or not set(stage) <= BY_ID.keys() | {"H00"}:
+                raise ValueError("Invalid V2 identifiers")
+            if len(set(stage) & GATE) == 1 or ("H00" in stage and len(stage) > 1):
+                raise ValueError("Invalid V2 ambiguity")
+        if v.a and v.pann_status != "accepted":
+            raise ValueError("Excluded PANN evidence cannot vote")
+        fused, final, reason = stages(v.b, v.a, v.indicators)
+        decision = "retain_fusion" if final == fused else "numeric_support_and_counterevidence"
+        if (v.c, v.d, v.fusion_reason, v.decision_reason) != (fused, final, reason, decision):
+            raise ValueError("Inconsistent V2 stages")
+        if (self.status == "normal") != (final == ["H00"]):
+            raise ValueError("Invalid V2 health state")
+        expected = [BY_ID[k] for k in final if k != "H00"]
+        if self.candidates != expected or (expected and self.status != "abnormal"):
+            raise ValueError("V2 conclusion does not match displayed candidates")
+        if self.agent:
+            self._check_review()
+        return self
+
+    def _check_review(self):
+        from .fault_v2 import BY_ID, GATE, can_narrow
+        from .knowledge_base.faults import DOC_IDS
+
+        vote, stage = self.agent, self.v2
+        if vote.status != "decided" and vote.candidate is not None:
+            raise ValueError("A withheld decision cannot assert a cause")
+        if vote.status == "fallback":
+            return
+        if not self.candidates or GATE.intersection(stage.d):
+            raise ValueError("No distinct V2 verdict available")
+        if vote.status == "uncertain":
+            if len(stage.d) == 1:
+                raise ValueError("A review cannot clear an existing single decision")
+            return
+        if vote.candidate not in self.candidates or not vote.evidence_ids or not vote.support:
+            raise ValueError("Missing support for a V2 candidate")
+        if not all(DOC_IDS[BY_ID[k]] in vote.source_ids for k in stage.d):
+            raise ValueError("Missing V2 fault card")
+        if len(stage.d) > 1:
+            choice = stage.d[self.candidates.index(vote.candidate)]
+            cited = {k: value for k, value in stage.indicators.items() if k in vote.evidence_ids}
+            if (not vote.contradictions or not can_narrow(stage.d, choice, stage.indicators)
+                    or not can_narrow(stage.d, choice, cited)):
+                raise ValueError("Missing V2 counterevidence")
 
 
 class Assessment(Evidence):
@@ -201,6 +287,12 @@ class DeviceComparison(Evidence):
             raise ValueError("A comparison requires two distinct records.")
         if self.assessment.diagnosis and not (wave_pair and self.assessment.reference_healthy):
             raise ValueError("A fault diagnosis requires the selected pair and a declared healthy reference.")
+        diagnosis = self.assessment.diagnosis
+        if diagnosis and diagnosis.v2 and diagnosis.v2.pann_status == "accepted":
+            if (not self.sources_match() or not self.parameters or
+                    any(r.method != "pann" or r.mode != "FULL_STAGE" or r.pann_fit_end_s is not None
+                        or r.pwm_source == "controller" or not r.signals[3] for r in self.runs)):
+                raise ValueError("V2 PANN evidence requires the corresponding seven-parameter pair")
         if any(w and w.model_reference for w in self.waves):
             if not wave_pair or self.waves[1].model_reference or self.assessment.reference_healthy:
                 raise ValueError("A generated reference must be A in a complete pair and cannot be declared measured healthy.")

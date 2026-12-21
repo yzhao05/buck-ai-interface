@@ -31,8 +31,13 @@ def sha(path):
 
 
 def diagnostic_digest():
-    source = Path(fault_diagnosis.__file__).read_text(encoding="utf8")
-    return hashlib.sha256(source.encode("utf8")).hexdigest()
+    backend = Path(fault_diagnosis.__file__).parent
+    digest = hashlib.sha256()
+    for name in ("fault_diagnosis.py", "fault_discrimination.py", "fault_features.py", "pann_fault_windows.py",
+                 "data.py", "knowledge_base/faults.py", "knowledge_base/fault_profiles.json"):
+        digest.update(name.encode()+b"\0")
+        digest.update((backend/name).read_text(encoding="utf8").encode("utf8"))
+    return digest.hexdigest()
 
 
 def read(path):

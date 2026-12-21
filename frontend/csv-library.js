@@ -21,7 +21,7 @@ async function historicalCsvEntries({includeRemote=true}={}) {
     let incomplete = false, remoteListed = false;
     if (includeRemote && archiveEnabled && state.connected) {
       try {
-        const inventory=await archiveRequest("/csv-inventory");
+        const inventory=await archiveRequest("/csv-inventory"+(workspaceArchiveBackend===base ? "?device="+encodeURIComponent(device) : ""));
         for (const row of inventory.conversations) remote.set(row.id,row);
         remoteListed=true;
       } catch { incomplete=true; }
@@ -196,6 +196,7 @@ async function resolveHistoricalCsv(entry,signal,options=null) {
     if (!available(source)) continue;
     if (direct) {
       const body={conversation_id:source.conversationId,epoch:source.epoch,sha256:source.sha256,filename:name};
+      if (workspaceArchiveBackend===base) body.source_device=BuckDevices.current().id;
       if (!options.reference && options.copyEpoch!=null && source.conversationId!==activeConversation.id) {
         body.copy_epoch=options.copyEpoch;
         if (canArchiveUpload()) body.device=BuckDevices.current().id;
